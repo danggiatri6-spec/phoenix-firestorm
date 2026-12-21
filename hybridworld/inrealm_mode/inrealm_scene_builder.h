@@ -16,6 +16,8 @@ struct SceneBuilderItem {
     std::string local_glb_path;
     std::string cloud_asset_path;
     std::array<float, 3> position{0.0f, 0.0f, 0.0f};     // Relative to scene anchor
+    std::array<float, 3> anchor_position{0.0f, 0.0f, 0.0f};
+    bool has_anchor_position{false}; // Cloud models may belong to distinct vertical scene layers
     std::array<float, 3> rotation_deg{0.0f, 0.0f, 0.0f}; // Euler XYZ degrees
     std::array<float, 3> scale{1.0f, 1.0f, 1.0f};
     std::string model_key;     // Key into GPU model cache
@@ -33,6 +35,9 @@ public:
     void setAnchorPosition(const std::array<float, 3>& anchor);
     std::array<float, 3> anchorPosition() const;
 
+    // Validate downloaded GLB bytes before mutating the live scene.
+    bool validateCloudModelBytes(const std::vector<uint8_t>& glb_bytes, std::string& out_error) const;
+
     // Load from cloud-downloaded GLB bytes (used for formatVersion 1 scenes like Tropical island #1)
     bool loadCloudModel(
         const std::string& id,
@@ -40,6 +45,7 @@ public:
         const std::string& cloud_asset_path,
         const std::vector<uint8_t>& glb_bytes,
         const std::array<float, 3>& pos,
+        const std::array<float, 3>& model_anchor,
         const std::array<float, 4>& quat_xyzw,
         const std::array<float, 3>& scl,
         std::string& out_error
