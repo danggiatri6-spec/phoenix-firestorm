@@ -6,6 +6,7 @@
 #include "llcorehttputil.h"
 #include "llcoros.h"
 #include "llenvironment.h"
+#include "llfloaterreg.h"
 #include "llgl.h"
 #include "llglslshader.h"
 #include "llnotificationsutil.h"
@@ -1889,6 +1890,12 @@ bool InRealmSlHostBridge::handleChatCommand(const std::string& utf8_text, int32_
         iss >> verb;
         std::string lower_verb = verb;
         LLStringUtil::toLower(lower_verb);
+
+        if (lower_verb == "builder" || lower_verb == "scene_builder")
+        {
+            LLFloaterReg::toggleInstance("inrealm_scene_builder");
+            return true;
+        }
 
         float val = 0.0f;
         if (lower_verb == "wave" || verb == "波浪")
