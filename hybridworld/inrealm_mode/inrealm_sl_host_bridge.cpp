@@ -853,6 +853,18 @@ void InRealmSlHostBridge::shutdown()
     }
     controller_.terrainRenderer().clearAll();
     controller_.waterRenderer().clearAll();
+    std::string active_floor_stream;
+    {
+        std::lock_guard<std::mutex> lock(floorState().mtx);
+        floorState().layers.clear();
+        active_floor_stream = floorState().active_stream_url;
+        floorState().active_stream_url.clear();
+        floorState().last_audio_check_sec = -1.0;
+    }
+    if (!active_floor_stream.empty() && gAudiop)
+    {
+        gAudiop->stopInternetStream();
+    }
 }
 
 void InRealmSlHostBridge::onAgentParcelChanged()
@@ -867,6 +879,13 @@ void InRealmSlHostBridge::onAgentParcelChanged()
         active_parcel_uuid_.clear();
         scene_builder_.clearCloudModels();
         if (builder_updated_callback_) builder_updated_callback_();
+        controller_.terrainRenderer().clearAll();
+        controller_.waterRenderer().clearAll();
+        {
+            std::lock_guard<std::mutex> lock(floorState().mtx);
+            floorState().layers.clear();
+        }
+        setInRealmGroundBiome(0);
         controller_.onParcelChanged("", -1, false, "");
         return;
     }
