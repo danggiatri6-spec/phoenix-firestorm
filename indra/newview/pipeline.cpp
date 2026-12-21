@@ -4420,6 +4420,8 @@ void LLPipeline::renderGeomPostDeferred(LLCamera& camera)
     calcNearbyLights(camera);
     setupHWLights();
 
+    gGL.setSceneBlendType(LLRender::BT_ALPHA);
+
     if (!sRenderingHUDs && !gCubeSnapshot && &camera == LLViewerCamera::getInstance())
     {
         hybridworld::inrealm::InRealmSlHostBridge::getInstance()->renderWorldPass(
@@ -4428,7 +4430,6 @@ void LLPipeline::renderGeomPostDeferred(LLCamera& camera)
         );
     }
 
-    gGL.setSceneBlendType(LLRender::BT_ALPHA);
     gGL.setColorMask(true, false);
 
     pool_set_t::iterator iter1 = mPools.begin();
