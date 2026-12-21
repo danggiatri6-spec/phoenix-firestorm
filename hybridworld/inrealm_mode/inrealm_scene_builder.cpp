@@ -544,11 +544,22 @@ bool InRealmSceneBuilder::validateCloudModelBytes(
         out_error = "GLB must contain exactly one embedded buffer and no external URI";
         return false;
     }
-    if (model.images.size() > 128 || model.textures.size() > 128 || model.materials.size() > 256 ||
-        model.meshes.size() > 512 || model.nodes.size() > 2048)
+    if (model.images.size() > 128 || model.textures.size() > 128 || model.samplers.size() > 128 ||
+        model.materials.size() > 256 || model.meshes.size() > 512 || model.nodes.size() > 2048 ||
+        model.bufferViews.size() > 8192 || model.accessors.size() > 16384)
     {
         out_error = "GLB exceeds supported scene object limits";
         return false;
+    }
+    size_t primitive_count = 0;
+    for (const auto& mesh : model.meshes)
+    {
+        primitive_count += mesh.primitives.size();
+        if (primitive_count > 4096)
+        {
+            out_error = "GLB exceeds the 4096 primitive limit";
+            return false;
+        }
     }
     for (const auto& image : model.images)
     {
