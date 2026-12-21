@@ -49,6 +49,7 @@ struct GlbModelGpu {
 struct GlbRenderState {
     GLuint program = 0;
     bool attempted = false;
+    std::mutex mutex;
     GLint u_mvp = -1;
     GLint u_model = -1;
     GLint u_base_color = -1;
@@ -429,6 +430,7 @@ bool InRealmSceneBuilder::loadCloudModel(
     const std::string key = "cloud:" + id + ":" + cloud_asset_path;
     {
         auto& st = glbState();
+        std::lock_guard<std::mutex> render_state_lock(st.mutex);
         st.pending_models[key] = std::move(model);
     }
 
@@ -469,6 +471,7 @@ void InRealmSceneBuilder::clearCloudModels() {
     // GPU models. Actual GL deletion is deferred until render(), because this
     // method can run outside a frame with a current OpenGL context.
     auto& render_state = glbState();
+    std::lock_guard<std::mutex> render_state_lock(render_state.mutex);
     for (auto it = render_state.pending_models.begin(); it != render_state.pending_models.end(); )
     {
         if (it->first.compare(0, 6, "cloud:") == 0)
@@ -504,7 +507,11 @@ int InRealmSceneBuilder::addLocalGlb(const std::string& file_path, const std::ar
     }
 
     const std::string key = "local:" + file_path;
-    glbState().pending_models[key] = std::move(model);
+    {
+        auto& st = glbState();
+        std::lock_guard<std::mutex> render_state_lock(st.mutex);
+        st.pending_models[key] = std::move(model);
+    }
 
     std::lock_guard<std::mutex> lk(mtx_);
     SceneBuilderItem item;
@@ -631,6 +638,9 @@ void InRealmSceneBuilder::renderAll(const std::array<float, 3>& /*camera_pos*/) 
     }
 
     auto& st = glbState();
+    // Serialize CPU model queues and GPU cache access against parcel changes
+    // and builder uploads. GL calls remain on this render thread.
+    std::lock_guard<std::mutex> render_state_lock(st.mutex);
 
     // Release retired cloud GL resources only on the render thread while the
     // viewer's OpenGL context is current. Textures may be shared by multiple
