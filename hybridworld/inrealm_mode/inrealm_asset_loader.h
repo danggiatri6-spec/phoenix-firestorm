@@ -18,6 +18,8 @@ class InRealmAssetLoader {
 public:
     static bool downloadAndVerifyGrant(
         const SignedAssetGrant& grant,
+        const std::string& trusted_api_base,
+        const std::string& additional_allowed_hosts,
         std::vector<uint8_t>& out_bytes,
         std::string& out_error
     );
