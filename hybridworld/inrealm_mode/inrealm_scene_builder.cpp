@@ -596,9 +596,9 @@ bool InRealmSceneBuilder::isSelectedDeletable() const {
     return selected_index_ >= 0 && selected_index_ < static_cast<int>(items_.size()) && items_[selected_index_].can_modify;
 }
 
-bool InRealmSceneBuilder::setCloudInstanceId(const std::string& local_item_id, const std::string& cloud_instance_id) {
+bool InRealmSceneBuilder::setCloudInstanceId(const std::string& local_item_id, const std::string& cloud_instance_id, bool can_modify) {
     std::lock_guard<std::mutex> lk(mtx_);
-    for (auto& item : items_) if (item.id == local_item_id) { item.cloud_instance_id = cloud_instance_id; item.can_modify = true; return true; }
+    for (auto& item : items_) if (item.id == local_item_id) { item.cloud_instance_id = cloud_instance_id; item.can_modify = can_modify; return true; }
     return false;
 }
 
