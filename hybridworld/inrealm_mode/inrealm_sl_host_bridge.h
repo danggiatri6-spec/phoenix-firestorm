@@ -12,6 +12,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -135,6 +136,10 @@ private:
     bool water_override_active_{false};
     float active_water_z_{20.0f};
     std::unordered_map<uint64_t, float> saved_region_water_heights_;
+
+    // Serialize transform writes per cloud instance and coalesce rapid UI updates.
+    std::unordered_set<std::string> transform_requests_in_flight_;
+    std::unordered_map<std::string, SceneBuilderItem> pending_transform_updates_;
 
     InRealmModeController controller_;
     InRealmSceneBuilder scene_builder_;
