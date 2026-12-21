@@ -4357,7 +4357,7 @@ void LLCullResult::pushDrawable(LLDrawable* drawable)
     if (drawable)
     {
         const LLViewerObject* vobj = drawable->getVObj();
-        if (vobj && !vobj->isAvatar() && !vobj->isHUDAttachment() && !vobj->isAttachment())
+        if (vobj && !vobj->isAvatar() && !vobj->isHUDAttachment())
         {
             auto& inrealm = hybridworld::inrealm::InRealmSlHostBridge::getInstance();
             if (!inrealm->shouldRenderObject(vobj))
