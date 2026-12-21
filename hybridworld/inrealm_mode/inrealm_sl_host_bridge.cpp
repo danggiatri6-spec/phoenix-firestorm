@@ -1620,10 +1620,28 @@ bool InRealmSlHostBridge::shouldRenderObjectBoundsAgent(const LLVector3& min_age
     const float obj_min_y = llmin(rmin.mV[VY], rmax.mV[VY]);
     const float obj_max_y = llmax(rmin.mV[VY], rmax.mV[VY]);
 
-    // Require the complete world-space AABB to fit inside the parcel bounds.
-    // Testing only for intersection leaks the portion extending across an edge.
-    return (obj_min_x >= pmin.mV[VX] && obj_max_x <= pmax.mV[VX] &&
-            obj_min_y >= pmin.mV[VY] && obj_max_y <= pmax.mV[VY]);
+    // Require the complete world-space AABB to fit inside the parcel's
+    // bounding rectangle first; this is only a coarse test for irregular parcels.
+    if (!(obj_min_x >= pmin.mV[VX] && obj_max_x <= pmax.mV[VX] &&
+          obj_min_y >= pmin.mV[VY] && obj_max_y <= pmax.mV[VY]))
+    {
+        return false;
+    }
+
+    // Then consult Firestorm's parcel overlay boundary flags. The overlay uses
+    // region-local 4m cells and catches internal parcel edges that the AABB
+    // rectangle cannot represent. Fail closed while the overlay is unavailable.
+    LLViewerParcelOverlay* overlay = region->getParcelOverlay();
+    if (!overlay)
+    {
+        return false;
+    }
+
+    const LLVector3 bounds_min_region(obj_min_x, obj_min_y,
+        llmin(rmin.mV[VZ], rmax.mV[VZ]));
+    const LLVector3 bounds_max_region(obj_max_x, obj_max_y,
+        llmax(rmin.mV[VZ], rmax.mV[VZ]));
+    return !overlay->crossesParcelBoundaryRegion(bounds_min_region, bounds_max_region);
 }
 
 bool InRealmSlHostBridge::shouldRenderAvatarBoundsAgent(const LLVector3& min_agent, const LLVector3& max_agent) const
