@@ -114,8 +114,13 @@ void LLInRealmState::invalidateSceneContext()
 
 void LLInRealmState::resetForViewerDisconnect()
 {
-    // Always advance, including repeated disconnect calls, so every async
-    // response captured before a disconnect is stale.
+    // Preserve idempotence for repeated disconnect/destructor cleanup calls.
+    if (mState == EInRealmState::DISABLED && mFailureReason.empty())
+    {
+        return;
+    }
+
+    // Invalidate every async response captured before this disconnect.
     advanceSceneContextRevision();
     mFailureReason.clear();
     mState = EInRealmState::DISABLED;
