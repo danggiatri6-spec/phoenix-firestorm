@@ -2175,7 +2175,8 @@ void InRealmSlHostBridge::copyParcelInstanceAsync(
                     LL_WARNS("InRealm") << "Copy response did not contain persisted instance id" << LL_ENDL;
                     return;
                 }
-                scene_builder_.setCloudInstanceId(local_item_id, cloud_id);
+                scene_builder_.setCloudInstanceId(
+                    local_item_id, cloud_id, json_get_bool(instance->as_object(), "canModify", false));
                 if (builder_updated_callback_) builder_updated_callback_();
             }
             catch (const std::exception& e)
