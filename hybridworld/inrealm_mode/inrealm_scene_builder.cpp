@@ -19,7 +19,10 @@
 #include <fstream>
 #include <limits>
 #include <sstream>
+#include <iomanip>
 #include <unordered_map>
+#include <unordered_set>
+#include <openssl/evp.h>
 
 namespace hybridworld::inrealm {
 
@@ -58,11 +61,38 @@ struct GlbRenderState {
     std::mutex model_mtx;
     std::unordered_map<std::string, tinygltf::Model> pending_models;
     std::unordered_map<std::string, GlbModelGpu> gpu_models;
+    // GPU resources are deleted only from renderAll(), where a GL context is current.
+    std::vector<GlbModelGpu> retired_gpu_models;
 };
 
 GlbRenderState& glbState() {
     static GlbRenderState st;
     return st;
+}
+
+std::string cloudModelCacheKey(const std::string& asset_path, const std::vector<uint8_t>& bytes) {
+    unsigned char digest[EVP_MAX_MD_SIZE] = {};
+    unsigned int digest_len = 0;
+    if (EVP_Digest(bytes.data(), bytes.size(), digest, &digest_len, EVP_sha256(), nullptr) != 1) {
+        return "cloud:" + asset_path + ":digest-error";
+    }
+    std::ostringstream out;
+    out << "cloud:" << asset_path << ':'
+        << std::hex << std::setfill('0');
+    for (unsigned int i = 0; i < digest_len; ++i) out << std::setw(2) << static_cast<unsigned int>(digest[i]);
+    return out.str();
+}
+
+void destroyGpuModel(GlbModelGpu& model) {
+    std::unordered_set<GLuint> textures;
+    for (const auto& primitive : model.primitives) {
+        if (primitive.vao) glDeleteVertexArrays(1, &primitive.vao);
+        if (primitive.vbo) glDeleteBuffers(1, &primitive.vbo);
+        if (primitive.ebo) glDeleteBuffers(1, &primitive.ebo);
+        if (primitive.tex_id) textures.insert(primitive.tex_id);
+    }
+    for (GLuint texture : textures) glDeleteTextures(1, &texture);
+    model.primitives.clear();
 }
 
 const char* kGlbVS = R"GLSL(
@@ -430,7 +460,9 @@ bool InRealmSceneBuilder::loadCloudModel(
     const std::array<float, 3>& scl,
     std::string& out_error)
 {
-    const std::string key = "cloud:" + cloud_asset_path;
+    // Include immutable content identity: a new revision at the same logical path
+    // must never reuse geometry/textures uploaded for the previous revision.
+    const std::string key = cloudModelCacheKey(cloud_asset_path, glb_bytes);
     auto& st = glbState();
     bool model_cached = false;
     {
@@ -479,15 +511,36 @@ bool InRealmSceneBuilder::loadCloudModel(
 }
 
 void InRealmSceneBuilder::clearCloudModels() {
-    std::lock_guard<std::mutex> lk(mtx_);
-    items_.erase(
-        std::remove_if(items_.begin(), items_.end(), [](const SceneBuilderItem& it) {
-            return !it.cloud_asset_path.empty() && it.local_glb_path.empty();
-        }),
-        items_.end()
-    );
-    if (selected_index_ >= static_cast<int>(items_.size())) {
-        selected_index_ = items_.empty() ? -1 : static_cast<int>(items_.size()) - 1;
+    std::unordered_set<std::string> cloud_keys;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        for (const auto& item : items_) {
+            if (!item.cloud_asset_path.empty() && item.local_glb_path.empty() && !item.model_key.empty()) {
+                cloud_keys.insert(item.model_key);
+            }
+        }
+        items_.erase(
+            std::remove_if(items_.begin(), items_.end(), [](const SceneBuilderItem& it) {
+                return !it.cloud_asset_path.empty() && it.local_glb_path.empty();
+            }),
+            items_.end()
+        );
+        if (selected_index_ >= static_cast<int>(items_.size())) {
+            selected_index_ = items_.empty() ? -1 : static_cast<int>(items_.size()) - 1;
+        }
+    }
+
+    // Never issue GL deletion from a parcel/network callback thread. Move GPU
+    // objects to a retirement queue and release them at the next render boundary.
+    auto& st = glbState();
+    std::lock_guard<std::mutex> cache_lock(st.model_mtx);
+    for (const auto& key : cloud_keys) {
+        st.pending_models.erase(key);
+        auto gpu_it = st.gpu_models.find(key);
+        if (gpu_it != st.gpu_models.end()) {
+            st.retired_gpu_models.push_back(std::move(gpu_it->second));
+            st.gpu_models.erase(gpu_it);
+        }
     }
 }
 
@@ -501,7 +554,13 @@ int InRealmSceneBuilder::addLocalGlb(const std::string& file_path, const std::ar
     }
 
     const std::string key = "local:" + file_path;
-    glbState().pending_models[key] = std::move(model);
+    {
+        auto& st = glbState();
+        std::lock_guard<std::mutex> cache_lock(st.model_mtx);
+        if (st.gpu_models.find(key) == st.gpu_models.end()) {
+            st.pending_models[key] = std::move(model);
+        }
+    }
 
     std::lock_guard<std::mutex> lk(mtx_);
     SceneBuilderItem item;
@@ -546,7 +605,6 @@ bool InRealmSceneBuilder::attachGlbToSelected(const std::string& file_path, std:
         return false;
     }
     const std::string key = "local:" + file_path;
-    glbState().pending_models[key] = std::move(model);
 
     std::lock_guard<std::mutex> lk(mtx_);
     if (selected_index_ < 0 || selected_index_ >= static_cast<int>(items_.size())) {
@@ -556,6 +614,13 @@ bool InRealmSceneBuilder::attachGlbToSelected(const std::string& file_path, std:
     if (!items_[selected_index_].can_modify) {
         out_error = "Selected parcel instance is not modifiable by this avatar";
         return false;
+    }
+    {
+        auto& st = glbState();
+        std::lock_guard<std::mutex> cache_lock(st.model_mtx);
+        if (st.gpu_models.find(key) == st.gpu_models.end()) {
+            st.pending_models[key] = std::move(model);
+        }
     }
     items_[selected_index_].local_glb_path = file_path;
     items_[selected_index_].model_key = key;
@@ -734,11 +799,14 @@ void InRealmSceneBuilder::renderAll(const std::array<float, 3>& /*camera_pos*/) 
     }
 
     auto& st = glbState();
+    std::vector<GlbModelGpu> retired_models;
     std::unordered_map<std::string, tinygltf::Model> pending_models;
     {
         std::lock_guard<std::mutex> cache_lock(st.model_mtx);
+        retired_models.swap(st.retired_gpu_models);
         pending_models.swap(st.pending_models);
     }
+    for (auto& retired : retired_models) destroyGpuModel(retired);
     for (const auto& [key, model] : pending_models) {
         uploadPendingModelToGpu(key, model);
     }
@@ -818,6 +886,7 @@ void InRealmSceneBuilder::renderAll(const std::array<float, 3>& /*camera_pos*/) 
         float bmin[3] = {-0.6f, -0.6f, 0.0f};
         float bmax[3] = {0.6f, 0.6f, 1.8f};
         if (!is_placeholder) {
+            std::lock_guard<std::mutex> cache_lock(st.model_mtx);
             auto it = st.gpu_models.find(item.model_key);
             if (it != st.gpu_models.end()) {
                 for (int k = 0; k < 3; ++k) {
