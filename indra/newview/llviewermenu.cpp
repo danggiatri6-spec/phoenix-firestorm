@@ -13418,12 +13418,26 @@ void initialize_menus()
 
     LLUICtrl::CommitCallbackRegistry::currentRegistrar().add("InRealmBuilder.AttachGlb",
         [refresh_builder_ui](LLUICtrl*, const LLSD&) {
+            auto& builder = hybridworld::inrealm::InRealmSlHostBridge::getInstance()->sceneBuilder();
+            const auto items = builder.itemsSnapshot();
+            const int selected = builder.selectedIndex();
+            if (selected < 0 || selected >= static_cast<int>(items.size()))
+            {
+                refresh_builder_ui("Select an item before attaching a GLB.");
+                return;
+            }
+            if (!items[selected].can_modify)
+            {
+                refresh_builder_ui("You cannot attach a GLB to another avatar's parcel instance.");
+                return;
+            }
+
             LLFilePicker& picker = LLFilePicker::instance();
             if (picker.getOpenFile(LLFilePicker::FFLOAD_ALL))
             {
                 const std::string path = picker.getFirstFile();
                 std::string err;
-                bool ok = hybridworld::inrealm::InRealmSlHostBridge::getInstance()->sceneBuilder().attachGlbToSelected(path, err);
+                bool ok = builder.attachGlbToSelected(path, err);
                 refresh_builder_ui(ok ? "Attached GLB!" : ("Error: " + err));
             }
         });
