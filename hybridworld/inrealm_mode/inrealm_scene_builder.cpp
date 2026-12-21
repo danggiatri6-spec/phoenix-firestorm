@@ -610,7 +610,15 @@ bool InRealmSceneBuilder::setCloudItemMetadata(const std::string& local_item_id,
 
 bool InRealmSceneBuilder::updateItemTransformById(const std::string& local_item_id, const std::array<float, 3>& position, const std::array<float, 3>& rotation_deg, const std::array<float, 3>& scale) {
     std::lock_guard<std::mutex> lk(mtx_);
-    for (auto& item : items_) if (item.id == local_item_id) { item.position = position; item.rotation_deg = rotation_deg; item.scale = scale; return true; }
+    for (auto& item : items_)
+    {
+        if (item.id != local_item_id) continue;
+        if (!item.can_modify) return false;
+        item.position = position;
+        item.rotation_deg = rotation_deg;
+        item.scale = scale;
+        return true;
+    }
     return false;
 }
 
