@@ -8,14 +8,29 @@
 #include "v3math.h"
 #include <boost/signals2/connection.hpp>
 #include <cstdint>
+#include <functional>
+#include <mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 class LLViewerObject;
 class LLVOAvatar;
 class LLParcel;
 
 namespace hybridworld::inrealm {
+
+struct InRealmInventoryEntry
+{
+    std::string id;
+    std::string asset_id;
+    std::string asset_url;
+    std::string name;
+    std::string category;
+    bool allow_copy{true};
+    int deployed_count{0};
+};
 
 class InRealmSlHostBridge : public LLSingleton<InRealmSlHostBridge>
 {
@@ -34,7 +49,6 @@ public:
 
     bool shouldRenderObject(const LLViewerObject* obj) const;
     bool shouldRenderObjectBoundsAgent(const LLVector3& min_agent, const LLVector3& max_agent) const;
-    bool shouldRenderAvatarBoundsAgent(const LLVector3& min_agent, const LLVector3& max_agent) const;
     bool shouldRenderAvatar(const LLVOAvatar* avatar) const;
     bool shouldRenderSlNativeWater() const;
     bool shouldRenderSlNativeTerrain() const;
@@ -65,8 +79,7 @@ private:
         const std::string& region_name,
         const std::string& region_corner,
         const std::string& parcel_uuid,
-        int32_t parcel_local_id,
-        uint64_t request_generation
+        int32_t parcel_local_id
     );
 
     void applyAnchorChatCommandAsync(
@@ -85,12 +98,30 @@ private:
     );
 
     void updateViewerHudBanner(const InRealmHudBannerState& state);
+    std::vector<std::pair<std::string, std::string>> buildSlIdentityHeaders() const;
+    void fetchInventoryAsync();
+    void fetchParcelInstancesAsync(const std::string& parcel_uuid);
+    void copyParcelInstanceAsync(const std::string& source_instance_id, const std::string& local_item_id, const std::array<float, 3>& offset);
+    void updateParcelInstanceAsync(const SceneBuilderItem& item);
+    void deleteParcelInstanceAsync(const std::string& local_item_id, const std::string& cloud_instance_id);
+    std::vector<InRealmInventoryEntry> inventorySnapshot() const;
+    void rezInventoryItemAsync(const std::string& inventory_item_id, const std::array<float, 3>& world_position);
+    void refreshInventory() { fetchInventoryAsync(); }
+    void setInventoryUpdatedCallback(std::function<void()> callback) { inventory_updated_callback_ = std::move(callback); }
+    void setBuilderUpdatedCallback(std::function<void()> callback) { builder_updated_callback_ = std::move(callback); }
     void syncNativeOceanHeight();
-    void clearFailedParcelSceneState(const std::string& reason);
 
     std::string cloud_api_base_;
     std::string gateway_token_;
     LLUUID self_avatar_id_;
+    std::string sl_username_;
+    std::string viewer_secret_;
+    std::string active_parcel_uuid_;
+    mutable std::mutex inventory_mtx_;
+    std::vector<InRealmInventoryEntry> inventory_items_;
+    std::function<void()> inventory_updated_callback_;
+    std::function<void()> builder_updated_callback_;
+    boost::signals2::connection avatar_name_conn_;
     bool initialized_{false};
     uint64_t parcel_request_generation_{0};
     boost::signals2::connection parcel_changed_conn_;
