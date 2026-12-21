@@ -58,7 +58,6 @@ void LLInRealmSessionOwner::stop()
     // Disconnect first, while LLAgent and its signal still exist.
     if (mRegionChangedConnection.connected())
     {
-        gAgent.removeRegionChangedCallback(mRegionChangedConnection);
         mRegionChangedConnection.disconnect();
     }
 
