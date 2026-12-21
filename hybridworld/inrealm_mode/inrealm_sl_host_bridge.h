@@ -116,6 +116,13 @@ private:
     void fetchInventoryAsync();
     void fetchParcelInstancesAsync(const std::string& parcel_uuid);
     void syncNativeOceanHeight();
+    void deleteParcelInstanceForParcelAsync(
+        const std::string& local_item_id,
+        const std::string& cloud_instance_id,
+        const std::string& parcel_uuid,
+        const std::string& api_base,
+        const std::vector<std::pair<std::string, std::string>>& identity_headers
+    );
 
     std::string cloud_api_base_;
     std::string gateway_token_;
