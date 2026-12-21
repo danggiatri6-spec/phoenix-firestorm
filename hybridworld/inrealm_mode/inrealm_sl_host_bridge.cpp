@@ -2273,6 +2273,7 @@ void InRealmSlHostBridge::copyParcelInstanceAsync(
                 {
                     for (const PendingParcelCopy& copy : queued_copies->second)
                         scene_builder_.removeItemById(copy.local_item_id);
+                    if (builder_updated_callback_) builder_updated_callback_();
                 }
                 transform_requests_in_flight_.erase(request_key);
                 pending_transform_updates_.erase(request_key);
@@ -2535,8 +2536,6 @@ void InRealmSlHostBridge::deleteParcelInstanceAsync(
                                     << status.toString() << LL_ENDL;
                 return;
             }
-            pending_transform_updates_.erase(request_key);
-            pending_transform_deletes_.erase(request_key);
             if (!status)
             {
                 if (builder_updated_callback_) builder_updated_callback_();
