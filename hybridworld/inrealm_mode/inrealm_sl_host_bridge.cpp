@@ -90,10 +90,13 @@ bool isRegionZWithinVerticalBand(float z_region)
     {
         return true;
     }
-    // Visible if within [anchor_z - 50m, anchor_z + 80m] of any active InRealm scene layer
+    // Use the same per-layer vertical radius as floor audio. This keeps visual
+    // isolation aligned with each skybox/floor layer instead of a global fixed band.
     for (const FloorLayerInfo& l : floorState().layers)
     {
-        if (z_region >= (l.anchor_z_region - 50.0f) && z_region <= (l.anchor_z_region + 80.0f))
+        const float radius_z = std::max(l.layer_radius_z, 1.0f);
+        if (z_region >= (l.anchor_z_region - radius_z) &&
+            z_region <= (l.anchor_z_region + radius_z))
         {
             return true;
         }
@@ -110,8 +113,9 @@ bool isRegionZRangeWithinVerticalBand(float min_z_region, float max_z_region)
     }
     for (const FloorLayerInfo& l : floorState().layers)
     {
-        const float band_min = l.anchor_z_region - 50.0f;
-        const float band_max = l.anchor_z_region + 80.0f;
+        const float radius_z = std::max(l.layer_radius_z, 1.0f);
+        const float band_min = l.anchor_z_region - radius_z;
+        const float band_max = l.anchor_z_region + radius_z;
         if (max_z_region >= band_min && min_z_region <= band_max)
         {
             return true;
@@ -646,7 +650,7 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
                     anchor[2] = json_to_float(arr[2], 0.0f);
                 }
 
-                // Track region-local anchor Z & floor radio stream for vertical culling (+80/-50m) and audio
+                // Track region-local anchor Z & layer vertical radius for both visual culling and floor audio
                 FloorLayerInfo fl;
                 fl.anchor_z_region = anchor[2];
                 fl.layer_radius_z = std::max(json_get_float(layer, "layer_radius_z", 30.0f), 1.0f);
