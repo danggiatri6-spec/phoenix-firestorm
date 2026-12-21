@@ -1071,6 +1071,12 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
                         parcel_uuid,
                         load_err))
                 {
+                    // A parcel switch can invalidate an asset download while it is suspended.
+                    // Stale work is cancellation, not a scene-load failure for the new parcel.
+                    if (req_gen != parcel_request_generation_ || active_parcel_uuid_ != parcel_uuid || !initialized_)
+                    {
+                        return;
+                    }
                     controller_.onSceneAssetLoadFailed(load_err);
                     return;
                 }
@@ -1136,6 +1142,10 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
             }
         }
 
+        if (req_gen != parcel_request_generation_ || active_parcel_uuid_ != parcel_uuid || !initialized_)
+        {
+            return;
+        }
         {
             std::lock_guard<std::mutex> lock(floorState().mtx);
             floorState().layers = std::move(new_floor_layers);
