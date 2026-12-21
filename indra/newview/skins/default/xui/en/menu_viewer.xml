@@ -1086,6 +1086,26 @@
              function="GridFeatureCheck"
              parameter="destination_guide"/>
         </menu_item_call>
+        <menu_item_separator/>
+        <menu_item_call
+         label="Toggle InRealm Mode"
+         name="Toggle InRealm Mode">
+            <menu_item_call.on_click
+             function="InRealm.ToggleMode" />
+        </menu_item_call>
+        <menu_item_call
+         label="InRealm Controls..."
+         name="InRealm Controls">
+            <menu_item_call.on_click
+             function="InRealm.OpenControls" />
+        </menu_item_call>
+        <menu_item_call
+         label="InRealm Scene Builder"
+         name="InRealm Scene Builder"
+         shortcut="control|alt|B">
+            <menu_item_call.on_click
+             function="InRealmBuilder.Toggle" />
+        </menu_item_call>
         <menu_item_call
              label="Events"
              name="Events"
