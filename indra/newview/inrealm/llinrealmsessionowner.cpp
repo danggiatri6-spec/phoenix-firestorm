@@ -35,11 +35,6 @@ bool InRealm::RegionContextTracker::clear()
     return had_context;
 }
 
-LLInRealmSessionOwner::~LLInRealmSessionOwner()
-{
-    stop();
-}
-
 void LLInRealmSessionOwner::start()
 {
     if (mStarted)
