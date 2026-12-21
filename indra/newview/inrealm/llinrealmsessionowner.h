@@ -25,9 +25,11 @@ public:
     // Returns true only when an already-known context actually changes.
     bool observe(const std::string& region_id, std::uint64_t region_handle);
     bool clear();
+    void reset();
     bool hasContext() const { return mHasContext; }
 
 private:
+    bool mHasObserved{ false };
     bool mHasContext{ false };
     std::string mRegionID;
     std::uint64_t mRegionHandle{ 0 };
