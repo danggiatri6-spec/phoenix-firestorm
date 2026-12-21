@@ -14,7 +14,6 @@
 #include <cstdint>
 #include <string>
 
-#include <boost/signals2/connection.hpp>
 #include <boost/signals2/scoped_connection.hpp>
 
 namespace InRealm
@@ -40,7 +39,6 @@ class LLInRealmSessionOwner
 {
 public:
     LLInRealmSessionOwner() = default;
-    // The scoped connection disconnects safely if the owner is destroyed.
 
     LLInRealmSessionOwner(const LLInRealmSessionOwner&) = delete;
     LLInRealmSessionOwner& operator=(const LLInRealmSessionOwner&) = delete;
@@ -57,6 +55,7 @@ private:
 
     bool mStarted{ false };
     InRealm::RegionContextTracker mRegionContext;
+    // Disconnects automatically if the owner is destroyed.
     boost::signals2::scoped_connection mRegionChangedConnection;
     LLInRealmState mState;
 };
