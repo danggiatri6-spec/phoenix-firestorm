@@ -65,6 +65,8 @@ namespace {
 
 struct FloorLayerInfo {
     float anchor_z_region = 0.0f;
+    float min_z_offset = -50.0f;
+    float max_z_offset = 80.0f;
     float layer_radius_z = 30.0f;
     std::string audio_stream_url;
 };
@@ -90,13 +92,13 @@ bool isRegionZWithinVerticalBand(float z_region)
     {
         return true;
     }
-    // Use the same per-layer vertical radius as floor audio. This keeps visual
-    // isolation aligned with each skybox/floor layer instead of a global fixed band.
+    // Visual height bounds are independent from the audio radius. Defaults
+    // preserve the legacy -50m/+80m band until a layer supplies explicit offsets.
     for (const FloorLayerInfo& l : floorState().layers)
     {
-        const float radius_z = std::max(l.layer_radius_z, 1.0f);
-        if (z_region >= (l.anchor_z_region - radius_z) &&
-            z_region <= (l.anchor_z_region + radius_z))
+        const float band_min = l.anchor_z_region + std::min(l.min_z_offset, l.max_z_offset);
+        const float band_max = l.anchor_z_region + std::max(l.min_z_offset, l.max_z_offset);
+        if (z_region >= band_min && z_region <= band_max)
         {
             return true;
         }
@@ -113,9 +115,8 @@ bool isRegionZRangeWithinVerticalBand(float min_z_region, float max_z_region)
     }
     for (const FloorLayerInfo& l : floorState().layers)
     {
-        const float radius_z = std::max(l.layer_radius_z, 1.0f);
-        const float band_min = l.anchor_z_region - radius_z;
-        const float band_max = l.anchor_z_region + radius_z;
+        const float band_min = l.anchor_z_region + std::min(l.min_z_offset, l.max_z_offset);
+        const float band_max = l.anchor_z_region + std::max(l.min_z_offset, l.max_z_offset);
         if (max_z_region >= band_min && min_z_region <= band_max)
         {
             return true;
@@ -654,9 +655,12 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
                     anchor[2] = json_to_float(arr[2], 0.0f);
                 }
 
-                // Track region-local anchor Z & layer vertical radius for both visual culling and floor audio
+                // Keep scene visibility bounds separate from the floor-audio radius.
+                // Offsets are relative to this layer's anchor and default to legacy limits.
                 FloorLayerInfo fl;
                 fl.anchor_z_region = anchor[2];
+                fl.min_z_offset = json_get_float(layer, "min_z_offset", -50.0f);
+                fl.max_z_offset = json_get_float(layer, "max_z_offset", 80.0f);
                 fl.layer_radius_z = std::max(json_get_float(layer, "layer_radius_z", 30.0f), 1.0f);
                 fl.audio_stream_url = json_get_string(layer, "audio_stream_url");
                 new_floor_layers.push_back(std::move(fl));
