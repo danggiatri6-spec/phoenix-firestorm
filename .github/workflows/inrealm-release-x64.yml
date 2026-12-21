@@ -1,0 +1,83 @@
+name: InRealm Release x64
+
+on:
+  push:
+    branches:
+      - feat/inrealm2-firestorm-integration
+    paths:
+      - "indra/**"
+      - "hybridworld/**"
+      - "autobuild.xml"
+      - "indra/newview/CMakeLists.txt"
+      - ".github/workflows/inrealm-release-x64.yml"
+  pull_request:
+    branches:
+      - master
+    paths:
+      - "indra/**"
+      - "hybridworld/**"
+      - "autobuild.xml"
+      - ".github/workflows/inrealm-release-x64.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: inrealm-release-x64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-release-x64:
+    name: Windows ReleaseFS_open x64
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      AUTOBUILD_VSVER: "170"
+      AUTOBUILD_ADDRSIZE: "64"
+      AUTOBUILD_INSTALLABLE_CACHE: ${{ github.workspace }}/.autobuild-installables
+      CL: /utf-8
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout Firestorm + InRealm
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          lfs: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install Autobuild and project Python dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+
+      - name: Cache Autobuild third-party packages
+        uses: actions/cache@v4
+        with:
+          path: .autobuild-installables
+          key: ${{ runner.os }}-x64-ReleaseFS_open-${{ hashFiles('autobuild.xml') }}
+          restore-keys: |
+            ${{ runner.os }}-x64-ReleaseFS_open-
+
+      - name: Configure Release x64
+        shell: cmd
+        run: autobuild configure -A 64 -c ReleaseFS_open -- --chan InRealm-CI -DLL_TESTS:BOOL=OFF
+
+      - name: Build Release x64
+        shell: cmd
+        run: autobuild build -A 64 -c ReleaseFS_open --no-configure
+
+      - name: Upload configure and build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: inrealm-release-x64-logs
+          if-no-files-found: warn
+          path: |
+            build-vc170-64/logs/**
+            build-vc170-64/CMakeFiles/CMakeOutput.log
+            build-vc170-64/CMakeFiles/CMakeError.log
+            build-vc170-64/newview/CMakeFiles/**
