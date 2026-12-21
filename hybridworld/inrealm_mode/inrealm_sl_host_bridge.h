@@ -108,6 +108,8 @@ private:
         const std::array<float, 3>& anchor_pos,
         const std::string& manifest_json,
         const std::string& assets_json,
+        uint64_t request_generation,
+        const std::string& parcel_uuid,
         std::string& out_error
     );
 
