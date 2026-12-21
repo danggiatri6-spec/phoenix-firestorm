@@ -1214,6 +1214,42 @@ bool InRealmSlHostBridge::shouldRenderObjectBoundsAgent(const LLVector3& min_age
             obj_min_y >= pmin.mV[VY] && obj_max_y <= pmax.mV[VY]);
 }
 
+
+bool InRealmSlHostBridge::shouldRenderAvatarBoundsAgent(const LLVector3& min_agent, const LLVector3& max_agent) const
+{
+    if (controller_.mode() != ViewerRenderMode::InRealmParcelMode ||
+        !controller_.parcelFilter().config().hide_outside_avatars)
+    {
+        return true;
+    }
+
+    LLViewerRegion* region = gAgent.getRegion();
+    LLParcel* agent_parcel = LLViewerParcelMgr::getInstance()->getAgentParcel();
+    if (!region || !agent_parcel)
+    {
+        return true;
+    }
+
+    const LLVector3 rmin = region->getPosRegionFromAgent(min_agent);
+    const LLVector3 rmax = region->getPosRegionFromAgent(max_agent);
+    if (!isRegionZRangeWithinVerticalBand(rmin.mV[VZ], rmax.mV[VZ]))
+    {
+        return false;
+    }
+
+    const LLVector3& pmin = agent_parcel->getAABBMin();
+    const LLVector3& pmax = agent_parcel->getAABBMax();
+    const float obj_min_x = llmin(rmin.mV[VX], rmax.mV[VX]);
+    const float obj_max_x = llmax(rmin.mV[VX], rmax.mV[VX]);
+    const float obj_min_y = llmin(rmin.mV[VY], rmax.mV[VY]);
+    const float obj_max_y = llmax(rmin.mV[VY], rmax.mV[VY]);
+
+    // Hide the entire avatar if any part of its animated spatial bounds
+    // crosses the parcel or configured vertical privacy boundary.
+    return (obj_min_x >= pmin.mV[VX] && obj_max_x <= pmax.mV[VX] &&
+            obj_min_y >= pmin.mV[VY] && obj_max_y <= pmax.mV[VY]);
+}
+
 bool InRealmSlHostBridge::shouldRenderAvatar(const LLVOAvatar* avatar) const
 {
     if (!avatar || controller_.mode() != ViewerRenderMode::InRealmParcelMode)
