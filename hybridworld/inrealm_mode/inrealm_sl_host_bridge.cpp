@@ -1146,7 +1146,9 @@ bool InRealmSlHostBridge::shouldRenderObject(const LLViewerObject* obj) const
         return true;
     }
 
-    const bool is_hud_or_attachment = obj->isHUDAttachment() || obj->isAttachment();
+    // HUD attachments are viewer-local overlays; regular avatar/object attachments
+    // still need parcel and vertical privacy checks in InRealm.
+    const bool is_hud_attachment = obj->isHUDAttachment();
     std::string owner_uuid;
     if (obj->mDrawable != nullptr && obj->getRootEdit() &&
         obj->getRootEdit()->isAvatar() &&
@@ -1157,7 +1159,7 @@ bool InRealmSlHostBridge::shouldRenderObject(const LLViewerObject* obj) const
     }
 
     // Vertical point culling uses the active layer's configured visual band.
-    if (!is_hud_or_attachment && !isRegionZWithinVerticalBand(obj->getPositionRegion().mV[VZ]))
+    if (!is_hud_attachment && !isRegionZWithinVerticalBand(obj->getPositionRegion().mV[VZ]))
     {
         return false;
     }
@@ -1175,7 +1177,7 @@ bool InRealmSlHostBridge::shouldRenderObject(const LLViewerObject* obj) const
         owner_uuid,
         obj_parcel_local_id,
         "",
-        is_hud_or_attachment
+        is_hud_attachment
     );
 }
 
