@@ -733,6 +733,36 @@ bool InRealmSceneBuilder::validateCloudModelBytes(
                     }
                 }
             }
+            for (const char* semantic : {"NORMAL", "TEXCOORD_0"})
+            {
+                const auto attribute_it = primitive.attributes.find(semantic);
+                if (attribute_it == primitive.attributes.end()) continue;
+                const auto& attribute_accessor = model.accessors[attribute_it->second];
+                if (attribute_accessor.count != accessor.count)
+                {
+                    out_error = "GLB vertex attribute count does not match POSITION";
+                    return false;
+                }
+                const auto& attribute_view = model.bufferViews[attribute_accessor.bufferView];
+                const auto& attribute_buffer = model.buffers[attribute_view.buffer].data;
+                const size_t attribute_stride = static_cast<size_t>(attribute_accessor.ByteStride(attribute_view));
+                const size_t components = attribute_accessor.type == TINYGLTF_TYPE_VEC3 ? 3u : 2u;
+                const uint8_t* attribute_data = attribute_buffer.data() +
+                    attribute_view.byteOffset + attribute_accessor.byteOffset;
+                for (size_t vertex = 0; vertex < attribute_accessor.count; ++vertex)
+                {
+                    float values[3] = {};
+                    std::memcpy(values, attribute_data + vertex * attribute_stride, components * sizeof(float));
+                    for (size_t component = 0; component < components; ++component)
+                    {
+                        if (!std::isfinite(values[component]) || std::fabs(values[component]) > 1000000.0f)
+                        {
+                            out_error = "GLB vertex attribute contains a non-finite or out-of-range value";
+                            return false;
+                        }
+                    }
+                }
+            }
             if (primitive.indices >= 0)
             {
                 const auto& indices = model.accessors[primitive.indices];
