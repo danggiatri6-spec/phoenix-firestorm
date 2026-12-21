@@ -691,7 +691,8 @@ void InRealmSlHostBridge::fetchParcelInstancesAsync(const std::string& parcel_uu
                     const LLSD::Binary& bytes = asset_result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS_RAW].asBinary();
                     cached = asset_cache.emplace(asset_id, std::vector<uint8_t>(bytes.begin(), bytes.end())).first;
                 }
-                if (active_parcel_uuid_ != parcel_uuid) return;
+                if (active_parcel_uuid_ != parcel_uuid ||
+                    request_generation != parcel_instances_request_generation_) return;
 
                 std::array<float, 3> position{0.0f, 0.0f, 0.0f};
                 std::array<float, 3> rotation{0.0f, 0.0f, 0.0f};
