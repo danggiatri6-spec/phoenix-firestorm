@@ -24,6 +24,7 @@
 #include "llworld.h"
 
 #include <boost/json.hpp>
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <deque>
