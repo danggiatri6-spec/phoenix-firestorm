@@ -75,15 +75,6 @@
 #include "llviewerwindow.h"
 #include "llviewerdisplay.h"
 
-namespace
-{
-LLInRealmSessionOwner& getInRealmSessionOwner()
-{
-    static LLInRealmSessionOwner owner;
-    return owner;
-}
-}
-
 #include "llviewermedia.h"
 #include "llviewerparcelaskplay.h"
 #include "llviewerparcelmedia.h"
@@ -327,6 +318,15 @@ static std::string gDiscordActivityDetails;
 static int32_t gDiscordPartyCurrentSize;
 static int32_t gDiscordPartyMaxSize;
 #endif
+
+namespace
+{
+LLInRealmSessionOwner& getInRealmSessionOwner()
+{
+    static LLInRealmSessionOwner owner;
+    return owner;
+}
+}
 
 const char* const CRASH_SETTINGS_FILE = "settings_crash_behavior.xml"; // <FS:ND/> We need this filename defined here.
 
