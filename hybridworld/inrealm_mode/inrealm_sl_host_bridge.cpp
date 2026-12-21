@@ -2151,8 +2151,9 @@ void InRealmSlHostBridge::copyParcelInstanceAsync(
     std::string api_base = cloud_api_base_;
     while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
     const std::string parcel_uuid = active_parcel_uuid_;
+    const uint64_t parcel_generation = parcel_request_generation_;
     LLCoros::instance().launch("InRealmCopyParcelInstanceCoro",
-        [this, api_base, parcel_uuid, source_instance_id, local_item_id, offset, identity_headers]() {
+        [this, api_base, parcel_uuid, parcel_generation, source_instance_id, local_item_id, offset, identity_headers]() {
             auto options = std::make_shared<LLCore::HttpOptions>();
             options->setFollowRedirects(false);
             auto headers = std::make_shared<LLCore::HttpHeaders>();
@@ -2173,7 +2174,7 @@ void InRealmSlHostBridge::copyParcelInstanceAsync(
                 body, options, headers);
             LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
             LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
-            if (active_parcel_uuid_ != parcel_uuid) return;
+            if (active_parcel_uuid_ != parcel_uuid || parcel_request_generation_ != parcel_generation) return;
             if (!status)
             {
                 scene_builder_.removeItemById(local_item_id);
