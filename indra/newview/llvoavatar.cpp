@@ -6042,7 +6042,8 @@ void LLVOAvatar::updateVisibility()
         const LLVector4a* avatar_extents = mDrawable->getSpatialExtents();
         const LLVector3 avatar_min_agent(avatar_extents[0].getF32ptr());
         const LLVector3 avatar_max_agent(avatar_extents[1].getF32ptr());
-        if (!hybridworld::inrealm::InRealmSlHostBridge::getInstance()->shouldRenderAvatarBoundsAgent(
+        if (!isSelf() &&
+            !hybridworld::inrealm::InRealmSlHostBridge::getInstance()->shouldRenderAvatarBoundsAgent(
                 avatar_min_agent, avatar_max_agent))
         {
             visible = false;
