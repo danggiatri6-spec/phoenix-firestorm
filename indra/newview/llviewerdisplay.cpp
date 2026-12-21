@@ -1143,6 +1143,13 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
 
             gGL.setColorMask(true, true);
             gPipeline.renderGeomDeferred(*LLViewerCamera::getInstance(), true);
+
+            // The forward path does not enter renderDeferredLighting(), which normally
+            // dispatches the post-deferred alpha pools and InRealm world/water passes.
+            if (!LLPipeline::sRenderDeferred)
+            {
+                gPipeline.renderGeomPostDeferred(*LLViewerCamera::getInstance());
+            }
         }
 
         {
