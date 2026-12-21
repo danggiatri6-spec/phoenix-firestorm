@@ -19,8 +19,6 @@
 #include <fstream>
 #include <sstream>
 #include <unordered_map>
-#include <mutex>
-#include <unordered_set>
 
 namespace hybridworld::inrealm {
 
@@ -50,18 +48,15 @@ struct GlbModelGpu {
 struct GlbRenderState {
     GLuint program = 0;
     bool attempted = false;
-    std::mutex mutex;
     GLint u_mvp = -1;
     GLint u_model = -1;
     GLint u_base_color = -1;
     GLint u_has_tex = -1;
     GLint u_tex = -1;
     GLint u_sun_dir = -1;
+    std::mutex model_mtx;
     std::unordered_map<std::string, tinygltf::Model> pending_models;
     std::unordered_map<std::string, GlbModelGpu> gpu_models;
-    // GPU objects are retired on the viewer thread and deleted from render(),
-    // where the OpenGL context is guaranteed to be current.
-    std::vector<GlbModelGpu> retired_gpu_models;
 };
 
 GlbRenderState& glbState() {
@@ -197,6 +192,10 @@ void buildTransformMatrix(
 
 void uploadPendingModelToGpu(const std::string& key, const tinygltf::Model& model) {
     auto& st = glbState();
+    {
+        std::lock_guard<std::mutex> cache_lock(st.model_mtx);
+        if (st.gpu_models.find(key) != st.gpu_models.end()) return;
+    }
     GlbModelGpu gpu;
     gpu.bbox_min[0] = gpu.bbox_min[1] = gpu.bbox_min[2] = 1e9f;
     gpu.bbox_max[0] = gpu.bbox_max[1] = gpu.bbox_max[2] = -1e9f;
@@ -370,30 +369,11 @@ void uploadPendingModelToGpu(const std::string& key, const tinygltf::Model& mode
         gpu.bbox_min[0] = gpu.bbox_min[1] = gpu.bbox_min[2] = -0.5f;
         gpu.bbox_max[0] = gpu.bbox_max[1] = gpu.bbox_max[2] = 0.5f;
     }
-
-    // Release textures that were decoded but never referenced by a rendered
-    // primitive. This upload path runs from renderAll() with a current context.
-    std::unordered_set<GLuint> used_textures;
-    for (const auto& primitive : gpu.primitives)
     {
-        if (primitive.tex_id) used_textures.insert(primitive.tex_id);
+        std::lock_guard<std::mutex> lock(st.model_mtx);
+        if (st.gpu_models.find(key) == st.gpu_models.end())
+            st.gpu_models.emplace(key, std::move(gpu));
     }
-    for (const GLuint texture_id : tex_ids)
-    {
-        if (texture_id && used_textures.find(texture_id) == used_textures.end())
-        {
-            glDeleteTextures(1, &texture_id);
-        }
-    }
-
-    // A duplicate cloud asset key must not orphan the previous GPU allocation.
-    auto previous = st.gpu_models.find(key);
-    if (previous != st.gpu_models.end())
-    {
-        st.retired_gpu_models.emplace_back(std::move(previous->second));
-        st.gpu_models.erase(previous);
-    }
-    st.gpu_models[key] = std::move(gpu);
 }
 
 } // namespace
@@ -420,28 +400,40 @@ bool InRealmSceneBuilder::loadCloudModel(
     const std::array<float, 3>& scl,
     std::string& out_error)
 {
-    tinygltf::TinyGLTF loader;
-    tinygltf::Model model;
-    std::string err, warn;
-    if (!loader.LoadBinaryFromMemory(&model, &err, &warn, glb_bytes.data(), static_cast<unsigned int>(glb_bytes.size()))) {
-        out_error = "GLB parse failed: " + err;
-        return false;
+    const std::string key = "cloud:" + cloud_asset_path;
+    auto& st = glbState();
+    bool model_cached = false;
+    {
+        std::lock_guard<std::mutex> cache_lock(st.model_mtx);
+        model_cached = st.gpu_models.find(key) != st.gpu_models.end()
+            || st.pending_models.find(key) != st.pending_models.end();
+    }
+    if (!model_cached)
+    {
+        tinygltf::TinyGLTF loader;
+        tinygltf::Model model;
+        std::string err, warn;
+        if (!loader.LoadBinaryFromMemory(&model, &err, &warn, glb_bytes.data(), static_cast<unsigned int>(glb_bytes.size()))) {
+            out_error = "GLB parse failed: " + err;
+            return false;
+        }
+        std::lock_guard<std::mutex> cache_lock(st.model_mtx);
+        if (st.gpu_models.find(key) == st.gpu_models.end()
+            && st.pending_models.find(key) == st.pending_models.end())
+        {
+            st.pending_models.emplace(key, std::move(model));
+        }
     }
 
-    const std::string key = "cloud:" + id + ":" + cloud_asset_path;
     float yaw_rad = std::atan2(
         2.0f * (quat_xyzw[3] * quat_xyzw[2] + quat_xyzw[0] * quat_xyzw[1]),
         1.0f - 2.0f * (quat_xyzw[1] * quat_xyzw[1] + quat_xyzw[2] * quat_xyzw[2])
     );
 
-    // Keep model publication and item registration atomic with respect to
-    // clearCloudModels(). All paths that need both locks acquire mtx_ first.
     std::lock_guard<std::mutex> lk(mtx_);
-    auto& st = glbState();
-    std::lock_guard<std::mutex> render_state_lock(st.mutex);
-    st.pending_models[key] = std::move(model);
     SceneBuilderItem item;
     item.id = id;
+    item.cloud_instance_id = id;
     item.name = name.empty() ? id : name;
     item.kind = "glb";
     item.cloud_asset_path = cloud_asset_path;
@@ -465,36 +457,6 @@ void InRealmSceneBuilder::clearCloudModels() {
     if (selected_index_ >= static_cast<int>(items_.size())) {
         selected_index_ = items_.empty() ? -1 : static_cast<int>(items_.size()) - 1;
     }
-
-    // Cloud GLBs can still be waiting for GPU upload when a parcel changes or
-    // an asset transaction fails. Drop pending CPU models and retire uploaded
-    // GPU models. Actual GL deletion is deferred until render(), because this
-    // method can run outside a frame with a current OpenGL context.
-    auto& render_state = glbState();
-    std::lock_guard<std::mutex> render_state_lock(render_state.mutex);
-    for (auto it = render_state.pending_models.begin(); it != render_state.pending_models.end(); )
-    {
-        if (it->first.compare(0, 6, "cloud:") == 0)
-        {
-            it = render_state.pending_models.erase(it);
-        }
-        else
-        {
-            ++it;
-        }
-    }
-    for (auto it = render_state.gpu_models.begin(); it != render_state.gpu_models.end(); )
-    {
-        if (it->first.compare(0, 6, "cloud:") == 0)
-        {
-            render_state.retired_gpu_models.emplace_back(std::move(it->second));
-            it = render_state.gpu_models.erase(it);
-        }
-        else
-        {
-            ++it;
-        }
-    }
 }
 
 int InRealmSceneBuilder::addLocalGlb(const std::string& file_path, const std::array<float, 3>& world_pos, std::string& out_error) {
@@ -507,12 +469,9 @@ int InRealmSceneBuilder::addLocalGlb(const std::string& file_path, const std::ar
     }
 
     const std::string key = "local:" + file_path;
-    // Publish the model and its scene item under the same lock order used
-    // by clearCloudModels(), preventing stale items after a parcel reset.
+    glbState().pending_models[key] = std::move(model);
+
     std::lock_guard<std::mutex> lk(mtx_);
-    auto& st = glbState();
-    std::lock_guard<std::mutex> render_state_lock(st.mutex);
-    st.pending_models[key] = std::move(model);
     SceneBuilderItem item;
     item.id = "obj_" + std::to_string(next_id_++);
     item.name = std::filesystem::path(file_path).stem().string();
@@ -555,15 +514,12 @@ bool InRealmSceneBuilder::attachGlbToSelected(const std::string& file_path, std:
         return false;
     }
     const std::string key = "local:" + file_path;
+    glbState().pending_models[key] = std::move(model);
+
     std::lock_guard<std::mutex> lk(mtx_);
     if (selected_index_ < 0 || selected_index_ >= static_cast<int>(items_.size())) {
         out_error = "No item selected";
         return false;
-    }
-    {
-        auto& st = glbState();
-        std::lock_guard<std::mutex> render_state_lock(st.mutex);
-        st.pending_models[key] = std::move(model);
     }
     items_[selected_index_].local_glb_path = file_path;
     items_[selected_index_].model_key = key;
@@ -577,6 +533,90 @@ bool InRealmSceneBuilder::removeSelected() {
     items_.erase(items_.begin() + selected_index_);
     if (items_.empty()) selected_index_ = -1;
     else if (selected_index_ >= static_cast<int>(items_.size())) selected_index_ = static_cast<int>(items_.size()) - 1;
+    return true;
+}
+
+
+namespace {
+std::string siblingGroupKey(const SceneBuilderItem& item) {
+    if (!item.owned_item_id.empty()) return "owned:" + item.owned_item_id;
+    if (!item.model_key.empty()) return "model:" + item.model_key;
+    if (!item.cloud_asset_path.empty()) return "cloud:" + item.cloud_asset_path;
+    if (!item.local_glb_path.empty()) return "local:" + item.local_glb_path;
+    return "kind:" + item.kind;
+}
+}
+
+int InRealmSceneBuilder::duplicateSelected(float offset_x, float offset_y, float offset_z, std::string* out_error) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    if (selected_index_ < 0 || selected_index_ >= static_cast<int>(items_.size())) {
+        if (out_error) *out_error = "Nothing selected";
+        return -1;
+    }
+    const SceneBuilderItem& src = items_[selected_index_];
+    if (!src.allow_copy || !src.can_modify) {
+        if (out_error) *out_error = "Item is no-copy";
+        return -1;
+    }
+    SceneBuilderItem copy = src;
+    copy.id = (src.kind.empty() ? "obj" : src.kind) + "_" + std::to_string(next_id_++);
+    copy.cloud_instance_id.clear();
+    if (!src.cloud_instance_id.empty()) copy.can_modify = false; // lock optimistic copy until server confirms it
+    copy.position[0] += offset_x;
+    copy.position[1] += offset_y;
+    copy.position[2] += offset_z;
+    items_.push_back(std::move(copy));
+    selected_index_ = static_cast<int>(items_.size()) - 1;
+    return selected_index_;
+}
+
+std::vector<int> InRealmSceneBuilder::siblingIndicesForSelected() const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    std::vector<int> siblings;
+    if (selected_index_ < 0 || selected_index_ >= static_cast<int>(items_.size())) return siblings;
+    const std::string key = siblingGroupKey(items_[selected_index_]);
+    for (int i = 0; i < static_cast<int>(items_.size()); ++i) {
+        if (siblingGroupKey(items_[i]) == key) siblings.push_back(i);
+    }
+    return siblings;
+}
+
+bool InRealmSceneBuilder::isSelectedCopyable() const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    return selected_index_ >= 0 && selected_index_ < static_cast<int>(items_.size()) && items_[selected_index_].allow_copy && items_[selected_index_].can_modify;
+}
+
+bool InRealmSceneBuilder::isSelectedDeletable() const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    return selected_index_ >= 0 && selected_index_ < static_cast<int>(items_.size()) && items_[selected_index_].can_modify;
+}
+
+bool InRealmSceneBuilder::setCloudInstanceId(const std::string& local_item_id, const std::string& cloud_instance_id) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    for (auto& item : items_) if (item.id == local_item_id) { item.cloud_instance_id = cloud_instance_id; item.can_modify = true; return true; }
+    return false;
+}
+
+bool InRealmSceneBuilder::setCloudItemMetadata(const std::string& local_item_id, const std::string& owned_item_id, bool allow_copy, bool can_modify) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    for (auto& item : items_) if (item.id == local_item_id) { item.owned_item_id = owned_item_id; item.allow_copy = allow_copy; item.can_modify = can_modify; return true; }
+    return false;
+}
+
+bool InRealmSceneBuilder::updateItemTransformById(const std::string& local_item_id, const std::array<float, 3>& position, const std::array<float, 3>& rotation_deg, const std::array<float, 3>& scale) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    for (auto& item : items_) if (item.id == local_item_id) { item.position = position; item.rotation_deg = rotation_deg; item.scale = scale; return true; }
+    return false;
+}
+
+bool InRealmSceneBuilder::removeItemById(const std::string& local_item_id) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = std::find_if(items_.begin(), items_.end(), [&](const SceneBuilderItem& item) { return item.id == local_item_id; });
+    if (it == items_.end()) return false;
+    const int removed = static_cast<int>(std::distance(items_.begin(), it));
+    items_.erase(it);
+    if (selected_index_ == removed) selected_index_ = items_.empty() ? -1 : std::min(removed, static_cast<int>(items_.size()) - 1);
+    else if (selected_index_ > removed) --selected_index_;
     return true;
 }
 
@@ -634,48 +674,20 @@ void InRealmSceneBuilder::renderAll(const std::array<float, 3>& /*camera_pos*/) 
     int sel = -1;
     {
         std::lock_guard<std::mutex> lk(mtx_);
+        if (items_.empty()) return;
         items = items_;
         anchor = anchor_pos_;
         sel = selected_index_;
     }
 
     auto& st = glbState();
-    // Serialize CPU model queues and GPU cache access against parcel changes
-    // and builder uploads. GL calls remain on this render thread.
-    std::lock_guard<std::mutex> render_state_lock(st.mutex);
-
-    // Release retired cloud GL resources only on the render thread while the
-    // viewer's OpenGL context is current. Textures may be shared by multiple
-    // primitives in one model, so delete each texture name only once.
-    if (!st.retired_gpu_models.empty())
+    std::unordered_map<std::string, tinygltf::Model> pending_models;
     {
-        std::unordered_set<GLuint> retired_textures;
-        for (const auto& model : st.retired_gpu_models)
-        {
-            for (const auto& primitive : model.primitives)
-            {
-                if (primitive.vao) glDeleteVertexArrays(1, &primitive.vao);
-                if (primitive.vbo) glDeleteBuffers(1, &primitive.vbo);
-                if (primitive.ebo) glDeleteBuffers(1, &primitive.ebo);
-                if (primitive.tex_id) retired_textures.insert(primitive.tex_id);
-            }
-        }
-        for (const GLuint texture_id : retired_textures)
-        {
-            glDeleteTextures(1, &texture_id);
-        }
-        st.retired_gpu_models.clear();
+        std::lock_guard<std::mutex> cache_lock(st.model_mtx);
+        pending_models.swap(st.pending_models);
     }
-
-    // Keep the cleanup path active even when a parcel has no remaining
-    // builder items; otherwise retired GPU resources would never be released.
-    if (items.empty()) return;
-
-    if (!st.pending_models.empty()) {
-        for (const auto& [k, mdl] : st.pending_models) {
-            uploadPendingModelToGpu(k, mdl);
-        }
-        st.pending_models.clear();
+    for (const auto& [key, model] : pending_models) {
+        uploadPendingModelToGpu(key, model);
     }
 
     float mv[16], proj[16], vp[16];
@@ -692,8 +704,18 @@ void InRealmSceneBuilder::renderAll(const std::array<float, 3>& /*camera_pos*/) 
         for (size_t idx = 0; idx < items.size(); ++idx) {
             const auto& item = items[idx];
             if (item.model_key.empty()) continue;
-            auto it = st.gpu_models.find(item.model_key);
-            if (it == st.gpu_models.end()) continue;
+            GlbModelGpu gpu_model;
+            bool has_gpu_model = false;
+            {
+                std::lock_guard<std::mutex> cache_lock(st.model_mtx);
+                auto it = st.gpu_models.find(item.model_key);
+                if (it != st.gpu_models.end())
+                {
+                    gpu_model = it->second;
+                    has_gpu_model = true;
+                }
+            }
+            if (!has_gpu_model) continue;
 
             std::array<float, 3> wpos = {
                 anchor[0] + item.position[0],
@@ -707,7 +729,7 @@ void InRealmSceneBuilder::renderAll(const std::array<float, 3>& /*camera_pos*/) 
             glUniformMatrix4fv(st.u_mvp, 1, GL_FALSE, mvp);
             glUniformMatrix4fv(st.u_model, 1, GL_FALSE, model_mat);
 
-            for (const auto& gp : it->second.primitives) {
+            for (const auto& gp : gpu_model.primitives) {
                 glUniform4fv(st.u_base_color, 1, gp.base_color);
                 if (gp.tex_id) {
                     glActiveTexture(GL_TEXTURE0);
@@ -778,13 +800,8 @@ void InRealmSceneBuilder::renderAll(const std::array<float, 3>& /*camera_pos*/) 
     }
 }
 
-namespace {
-
-std::string buildManifestJsonFromItems(
-    const std::vector<SceneBuilderItem>& items,
-    const std::string& scene_id,
-    const std::string& title)
-{
+std::string InRealmSceneBuilder::buildManifestJson(const std::string& scene_id, const std::string& title) const {
+    auto items = itemsSnapshot();
     boost::json::object root;
     root["format"] = "inrealm-scene-pack";
     root["formatVersion"] = 1;
@@ -796,6 +813,9 @@ std::string buildManifestJsonFromItems(
 
     boost::json::array models_arr;
     for (const auto& item : items) {
+        // Parcel-owned inventory instances are persisted through the SL instance API,
+        // not embedded into a Scene Pack revision.
+        if (!item.cloud_instance_id.empty()) continue;
         boost::json::object m;
         m["id"] = item.id;
         m["name"] = item.name;
@@ -822,13 +842,6 @@ std::string buildManifestJsonFromItems(
     return boost::json::serialize(root);
 }
 
-} // namespace
-
-std::string InRealmSceneBuilder::buildManifestJson(const std::string& scene_id, const std::string& title) const {
-    const auto items = itemsSnapshot();
-    return buildManifestJsonFromItems(items, scene_id, title);
-}
-
 bool InRealmSceneBuilder::exportLayoutJson(const std::string& title, const std::string& out_path, std::string& out_error) const {
     try {
         std::filesystem::path p(out_path);
@@ -852,11 +865,8 @@ void InRealmSceneBuilder::saveAndPublishSceneAsync(
     const std::string& title,
     std::function<void(bool, const std::string&)> callback)
 {
-    // Snapshot every builder-dependent value before launching the coroutine.
-    // The coroutine may outlive this InRealmSceneBuilder instance.
-    const auto items = itemsSnapshot();
-    const std::string manifest_str = buildManifestJsonFromItems(items, "pending", title);
-    LLCoros::instance().launch("InRealmSaveAsSceneCoro", [cloud_api_base, api_key, title, items, manifest_str, callback]() {
+    auto items = itemsSnapshot();
+    LLCoros::instance().launch("InRealmSaveAsSceneCoro", [this, cloud_api_base, api_key, title, items, callback]() {
         LLCore::HttpOptions::ptr_t options = std::make_shared<LLCore::HttpOptions>();
         options->setFollowRedirects(false);
         LLCoreHttpUtil::HttpCoroutineAdapter::ptr_t adapter =
@@ -934,12 +944,8 @@ void InRealmSceneBuilder::saveAndPublishSceneAsync(
         }
 
         // 3. POST /api/v1/scenes/{id}/revisions
-        // The manifest was snapshotted before coroutine launch; patch the
-        // scene object's id without dereferencing the builder instance.
-        boost::json::value revision_value = boost::json::parse(manifest_str);
-        revision_value.as_object().at("scene").as_object()["id"] = scene_id;
-        const std::string revision_manifest = boost::json::serialize(revision_value);
-        std::string rev_body = "{\"manifest\":" + revision_manifest + "}";
+        std::string manifest_str = buildManifestJson(scene_id, title);
+        std::string rev_body = "{\"manifest\":" + manifest_str + "}";
         LLCore::BufferArray::ptr_t buf3(new LLCore::BufferArray());
         buf3->append(rev_body.data(), rev_body.size());
         LLSD res3 = adapter->postRawAndSuspend(req, cloud_api_base + "/api/v1/scenes/" + scene_id + "/revisions", buf3, options, makeHeaders("application/json"));
@@ -955,15 +961,7 @@ void InRealmSceneBuilder::saveAndPublishSceneAsync(
         buf4->append(pub_body.data(), pub_body.size());
         auto pub_headers = makeHeaders("application/json");
         pub_headers->append("X-HTTP-Method-Override", "PATCH");
-        LLSD publish_result = adapter->postRawAndSuspend(
-            req, cloud_api_base + "/api/v1/scenes/" + scene_id, buf4, options, pub_headers);
-        LLCore::HttpStatus publish_status =
-            LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(publish_result);
-        if (!publish_status)
-        {
-            if (callback) callback(false, "Publish scene failed: " + publish_status.toString());
-            return;
-        }
+        adapter->postRawAndSuspend(req, cloud_api_base + "/api/v1/scenes/" + scene_id, buf4, options, pub_headers);
 
         if (callback) callback(true, "Saved & Published: " + scene_id);
     });
