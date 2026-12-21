@@ -12,7 +12,6 @@
 #include "llagent.h"
 #include "llviewerregion.h"
 
-#include <utility>
 
 bool InRealm::RegionContextTracker::observe(
     const std::string& region_id,
