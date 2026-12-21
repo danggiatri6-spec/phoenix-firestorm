@@ -483,18 +483,46 @@ bool InRealmSceneBuilder::validateCloudModelBytes(
         }
         const auto& view = model.bufferViews[accessor.bufferView];
         const auto& buffer = model.buffers[view.buffer].data;
-        const size_t stride = accessor.ByteStride(view);
-        const size_t element_size = accessor.ByteStride(view) ? stride :
-            (accessor.componentType == TINYGLTF_COMPONENT_TYPE_FLOAT ||
-             accessor.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT ? 4u :
-             accessor.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT ? 2u : 1u);
-        if (stride == 0 || accessor.byteOffset > view.byteLength ||
-            accessor.count > 1 && (accessor.count - 1) > (std::numeric_limits<size_t>::max() - element_size) / stride)
+        const int stride_value = accessor.ByteStride(view);
+        if (stride_value <= 0 || accessor.byteOffset > view.byteLength)
         {
             out_error = "GLB accessor stride or offset is invalid";
             return false;
         }
-        const size_t required = accessor.count == 0 ? 0 : (accessor.count - 1) * stride + element_size;
+        const size_t stride = static_cast<size_t>(stride_value);
+        size_t component_size = 0;
+        switch (accessor.componentType)
+        {
+            case TINYGLTF_COMPONENT_TYPE_BYTE:
+            case TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE: component_size = 1; break;
+            case TINYGLTF_COMPONENT_TYPE_SHORT:
+            case TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT: component_size = 2; break;
+            case TINYGLTF_COMPONENT_TYPE_INT:
+            case TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT:
+            case TINYGLTF_COMPONENT_TYPE_FLOAT: component_size = 4; break;
+            default: out_error = "GLB accessor component type is unsupported"; return false;
+        }
+        size_t component_count = 0;
+        switch (accessor.type)
+        {
+            case TINYGLTF_TYPE_SCALAR: component_count = 1; break;
+            case TINYGLTF_TYPE_VEC2: component_count = 2; break;
+            case TINYGLTF_TYPE_VEC3: component_count = 3; break;
+            case TINYGLTF_TYPE_VEC4: component_count = 4; break;
+            case TINYGLTF_TYPE_MAT2: component_count = 4; break;
+            case TINYGLTF_TYPE_MAT3: component_count = 9; break;
+            case TINYGLTF_TYPE_MAT4: component_count = 16; break;
+            default: out_error = "GLB accessor element type is unsupported"; return false;
+        }
+        const size_t element_size = component_size * component_count;
+        if (stride < element_size ||
+            (accessor.count > 1 && (accessor.count - 1) >
+                (std::numeric_limits<size_t>::max() - element_size) / stride))
+        {
+            out_error = "GLB accessor stride or count overflows";
+            return false;
+        }
+        const size_t required = (accessor.count - 1) * stride + element_size;
         if (required > view.byteLength - accessor.byteOffset ||
             view.byteOffset + accessor.byteOffset > buffer.size() ||
             required > buffer.size() - (view.byteOffset + accessor.byteOffset))
@@ -571,6 +599,13 @@ bool InRealmSceneBuilder::loadCloudModel(
     const std::array<float, 3>& scl,
     std::string& out_error)
 {
+    if (glb_bytes.empty() || glb_bytes.size() > 128u * 1024u * 1024u ||
+        glb_bytes.size() > std::numeric_limits<unsigned int>::max() ||
+        !validateCloudModelBytes(glb_bytes, out_error))
+    {
+        if (out_error.empty()) out_error = "Cloud GLB is empty or exceeds the 128 MiB limit";
+        return false;
+    }
     // Include immutable content identity: a new revision at the same logical path
     // must never reuse geometry/textures uploaded for the previous revision.
     const std::string key = cloudModelCacheKey(cloud_asset_path, glb_bytes);
