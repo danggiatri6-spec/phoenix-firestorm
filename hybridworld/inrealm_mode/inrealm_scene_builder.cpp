@@ -602,7 +602,6 @@ void InRealmSceneBuilder::renderAll(const std::array<float, 3>& /*camera_pos*/) 
     int sel = -1;
     {
         std::lock_guard<std::mutex> lk(mtx_);
-        if (items_.empty()) return;
         items = items_;
         anchor = anchor_pos_;
         sel = selected_index_;
@@ -632,6 +631,10 @@ void InRealmSceneBuilder::renderAll(const std::array<float, 3>& /*camera_pos*/) 
         }
         st.retired_gpu_models.clear();
     }
+
+    // Keep the cleanup path active even when a parcel has no remaining
+    // builder items; otherwise retired GPU resources would never be released.
+    if (items.empty()) return;
 
     if (!st.pending_models.empty()) {
         for (const auto& [k, mdl] : st.pending_models) {
