@@ -436,6 +436,117 @@ bool InRealmSceneBuilder::validateCloudModelBytes(
         out_error = "GLB asset contains no meshes";
         return false;
     }
+
+    // The native renderer supports self-contained GLB only. Never allow TinyGLTF
+    // to resolve external buffers or image URIs outside the verified grant bytes.
+    if (model.buffers.size() != 1 || !model.buffers.front().uri.empty())
+    {
+        out_error = "GLB must contain exactly one embedded buffer and no external URI";
+        return false;
+    }
+    if (model.images.size() > 128 || model.textures.size() > 128 || model.materials.size() > 256 ||
+        model.meshes.size() > 512 || model.nodes.size() > 2048)
+    {
+        out_error = "GLB exceeds supported scene object limits";
+        return false;
+    }
+    for (const auto& image : model.images)
+    {
+        if (image.width <= 0 || image.height <= 0 || image.width > 4096 || image.height > 4096 ||
+            static_cast<uint64_t>(image.width) * static_cast<uint64_t>(image.height) > 16u * 1024u * 1024u ||
+            image.image.empty() || !image.uri.empty())
+        {
+            out_error = "GLB image is invalid, external, or exceeds 4096x4096 / 16M pixel limits";
+            return false;
+        }
+    }
+    for (const auto& view : model.bufferViews)
+    {
+        if (view.buffer < 0 || view.buffer >= static_cast<int>(model.buffers.size()) ||
+            view.byteOffset > model.buffers[view.buffer].data.size() ||
+            view.byteLength > model.buffers[view.buffer].data.size() - view.byteOffset)
+        {
+            out_error = "GLB contains an out-of-range bufferView";
+            return false;
+        }
+    }
+
+    uint64_t total_accessor_elements = 0;
+    for (const auto& accessor : model.accessors)
+    {
+        if (accessor.sparse.isSparse || accessor.bufferView < 0 ||
+            accessor.bufferView >= static_cast<int>(model.bufferViews.size()) ||
+            accessor.count == 0 || accessor.count > 2000000)
+        {
+            out_error = "GLB contains an unsupported sparse or out-of-range accessor";
+            return false;
+        }
+        const auto& view = model.bufferViews[accessor.bufferView];
+        const auto& buffer = model.buffers[view.buffer].data;
+        const size_t stride = accessor.ByteStride(view);
+        const size_t element_size = accessor.ByteStride(view) ? stride :
+            (accessor.componentType == TINYGLTF_COMPONENT_TYPE_FLOAT ||
+             accessor.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT ? 4u :
+             accessor.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT ? 2u : 1u);
+        if (stride == 0 || accessor.byteOffset > view.byteLength ||
+            accessor.count > 1 && (accessor.count - 1) > (std::numeric_limits<size_t>::max() - element_size) / stride)
+        {
+            out_error = "GLB accessor stride or offset is invalid";
+            return false;
+        }
+        const size_t required = accessor.count == 0 ? 0 : (accessor.count - 1) * stride + element_size;
+        if (required > view.byteLength - accessor.byteOffset ||
+            view.byteOffset + accessor.byteOffset > buffer.size() ||
+            required > buffer.size() - (view.byteOffset + accessor.byteOffset))
+        {
+            out_error = "GLB accessor reads outside its bufferView";
+            return false;
+        }
+        total_accessor_elements += accessor.count;
+        if (total_accessor_elements > 8000000)
+        {
+            out_error = "GLB exceeds the 8 million accessor element limit";
+            return false;
+        }
+    }
+    for (const auto& mesh : model.meshes)
+    {
+        for (const auto& primitive : mesh.primitives)
+        {
+            const auto pos = primitive.attributes.find("POSITION");
+            if (pos == primitive.attributes.end() || pos->second < 0 ||
+                pos->second >= static_cast<int>(model.accessors.size()))
+            {
+                out_error = "GLB mesh primitive has no valid POSITION accessor";
+                return false;
+            }
+            const auto& position = model.accessors[pos->second];
+            if (position.componentType != TINYGLTF_COMPONENT_TYPE_FLOAT ||
+                position.type != TINYGLTF_TYPE_VEC3)
+            {
+                out_error = "GLB POSITION accessor must be FLOAT VEC3";
+                return false;
+            }
+            if (primitive.indices >= 0)
+            {
+                if (primitive.indices >= static_cast<int>(model.accessors.size()))
+                {
+                    out_error = "GLB index accessor is out of range";
+                    return false;
+                }
+                const auto& indices = model.accessors[primitive.indices];
+                if (indices.type != TINYGLTF_TYPE_SCALAR ||
+                    (indices.componentType != TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE &&
+                     indices.componentType != TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT &&
+                     indices.componentType != TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT) ||
+                    indices.count > 6000000)
+                {
+                    out_error = "GLB index accessor type or count is unsupported";
+                    return false;
+                }
+            }
+        }
+    }
     return true;
 }
 
