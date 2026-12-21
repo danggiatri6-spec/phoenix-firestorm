@@ -4,6 +4,7 @@
 #include "llcorehttputil.h"
 #include "llimagepng.h"
 #include "lluri.h"
+#include "llviewercontrol.h"
 #include <boost/json.hpp>
 #include <openssl/evp.h>
 #include <algorithm>
@@ -22,32 +23,65 @@ constexpr size_t kMaxPngBytes = 16u * 1024u * 1024u;
 constexpr size_t kMaxWaterJsonBytes = 1024u * 1024u;
 constexpr uint32_t kMaxLayerDimension = 4096u;
 
-bool isValidGrantUrl(const std::string& value)
+std::string normalizedHost(const std::string& value)
+{
+    std::string host = value;
+    std::transform(host.begin(), host.end(), host.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    while (!host.empty() && host.back() == '.') host.pop_back();
+    return host;
+}
+
+bool isPublicHttpsUrl(const std::string& value, std::string& out_host)
 {
     try
     {
         LLURI uri(value);
-        const std::string host = uri.hostName();
+        const std::string host = normalizedHost(uri.hostName());
         if (uri.scheme() != "https" || host.empty() ||
-            !uri.userName().empty() || !uri.password().empty())
+            !uri.userName().empty() || !uri.password().empty() ||
+            host == "localhost" || host == "localhost.localdomain" ||
+            host == "127.0.0.1" || host == "::1" || host == "0.0.0.0" ||
+            host == "[::1]" || host.find(':') != std::string::npos ||
+            std::all_of(host.begin(), host.end(), [](unsigned char ch) {
+                return (std::isdigit(ch) || ch == '.') != 0;
+            }))
         {
             return false;
         }
-        std::string lower_host = host;
-        std::transform(lower_host.begin(), lower_host.end(), lower_host.begin(),
-            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (lower_host == "localhost" || lower_host == "localhost.localdomain" ||
-            lower_host == "127.0.0.1" || lower_host == "::1" ||
-            lower_host == "0.0.0.0" || lower_host == "[::1]")
-        {
-            return false;
-        }
+        out_host = host;
         return true;
     }
     catch (...)
     {
         return false;
     }
+}
+
+bool isAllowedGrantHost(
+    const std::string& grant_url,
+    const std::string& trusted_api_base,
+    const std::string& additional_allowed_hosts)
+{
+    std::string grant_host;
+    if (!isPublicHttpsUrl(grant_url, grant_host)) return false;
+
+    // The API origin is trusted by configuration and may serve assets directly.
+    std::string api_host;
+    if (isPublicHttpsUrl(trusted_api_base, api_host) && grant_host == api_host) return true;
+
+    // Object-storage/CDN hosts must be explicitly configured. Exact host matching
+    // avoids accidentally trusting attacker-controlled subdomains.
+    std::istringstream hosts(additional_allowed_hosts);
+    std::string entry;
+    while (std::getline(hosts, entry, ','))
+    {
+        entry = normalizedHost(entry);
+        while (!entry.empty() && std::isspace(static_cast<unsigned char>(entry.front()))) entry.erase(entry.begin());
+        while (!entry.empty() && std::isspace(static_cast<unsigned char>(entry.back()))) entry.pop_back();
+        if (!entry.empty() && entry == grant_host) return true;
+    }
+    return false;
 }
 
 bool computeSha256(const std::vector<uint8_t>& buf, std::string& out_hex)
@@ -80,11 +114,14 @@ bool validSha256(const std::string& value)
 
 bool InRealmAssetLoader::downloadAndVerifyGrant(
     const SignedAssetGrant& grant,
+    const std::string& trusted_api_base,
+    const std::string& additional_allowed_hosts,
     std::vector<uint8_t>& out_bytes,
     std::string& out_error)
 {
     out_bytes.clear();
-    if (!isValidGrantUrl(grant.url) || !validSha256(grant.sha256))
+    if (!isAllowedGrantHost(grant.url, trusted_api_base, additional_allowed_hosts) ||
+        !validSha256(grant.sha256))
     {
         out_error = "Asset grant must use a valid HTTPS URL and SHA-256 digest: " + grant.path;
         return false;
