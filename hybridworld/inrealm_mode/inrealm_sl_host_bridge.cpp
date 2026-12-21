@@ -1175,6 +1175,19 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
         {
             return;
         }
+
+        // A successful response with no layer for this parcel means the visitor
+        // has left an InRealm deployment. Do not keep rendering assets from the
+        // previously active parcel. The SL land overlay is generated below and
+        // remains available independently of the cloud scene.
+        if (!found_matching_parcel)
+        {
+            controller_.terrainRenderer().clearAll();
+            controller_.waterRenderer().clearAll();
+            scene_builder_.clearCloudModels();
+            setInRealmGroundBiome(0);
+        }
+
         {
             std::lock_guard<std::mutex> lock(floorState().mtx);
             floorState().layers = std::move(new_floor_layers);
