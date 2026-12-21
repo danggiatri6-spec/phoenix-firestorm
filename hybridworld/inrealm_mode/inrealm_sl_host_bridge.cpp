@@ -1515,7 +1515,6 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
         {
             // Keep models from earlier layers; each cloud model stores its own
             // anchor so vertically separated scene layers render in the right place.
-            scene_builder_.setAnchorPosition(anchor_pos);
             for (const StagedCloudModel& model : staged_models)
             {
                 if (!request_is_current()) return false;
