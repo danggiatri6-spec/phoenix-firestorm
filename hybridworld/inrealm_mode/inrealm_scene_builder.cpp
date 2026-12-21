@@ -368,6 +368,29 @@ void uploadPendingModelToGpu(const std::string& key, const tinygltf::Model& mode
         gpu.bbox_min[0] = gpu.bbox_min[1] = gpu.bbox_min[2] = -0.5f;
         gpu.bbox_max[0] = gpu.bbox_max[1] = gpu.bbox_max[2] = 0.5f;
     }
+
+    // Release textures that were decoded but never referenced by a rendered
+    // primitive. This upload path runs from renderAll() with a current context.
+    std::unordered_set<GLuint> used_textures;
+    for (const auto& primitive : gpu.primitives)
+    {
+        if (primitive.tex_id) used_textures.insert(primitive.tex_id);
+    }
+    for (const GLuint texture_id : tex_ids)
+    {
+        if (texture_id && used_textures.find(texture_id) == used_textures.end())
+        {
+            glDeleteTextures(1, &texture_id);
+        }
+    }
+
+    // A duplicate cloud asset key must not orphan the previous GPU allocation.
+    auto previous = st.gpu_models.find(key);
+    if (previous != st.gpu_models.end())
+    {
+        st.retired_gpu_models.emplace_back(std::move(previous->second));
+        st.gpu_models.erase(previous);
+    }
     st.gpu_models[key] = std::move(gpu);
 }
 
