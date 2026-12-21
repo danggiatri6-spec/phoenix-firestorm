@@ -1146,16 +1146,23 @@ bool InRealmSlHostBridge::shouldRenderObject(const LLViewerObject* obj) const
         return true;
     }
 
-    // HUD attachments are viewer-local overlays; regular avatar/object attachments
-    // still need parcel and vertical privacy checks in InRealm.
     const bool is_hud_attachment = obj->isHUDAttachment();
-    std::string owner_uuid;
-    if (obj->mDrawable != nullptr && obj->getRootEdit() &&
-        obj->getRootEdit()->isAvatar() &&
-        static_cast<LLVOAvatar*>(obj->getRootEdit())->isSelf())
+
+    // Worn objects and HUDs inherit the owning avatar's privacy state.
+    // Local avatar attachments/HUD remain visible; remote ones cannot bypass
+    // avatar parcel/vertical filtering by being culled as independent objects.
+    LLViewerObject* root = obj->getRootEdit();
+    if (root && root->isAvatar())
     {
-        owner_uuid = self_avatar_id_.asString();
-        return true;
+        LLVOAvatar* owner_avatar = static_cast<LLVOAvatar*>(root);
+        if (owner_avatar->isSelf())
+        {
+            return true;
+        }
+        if (is_hud_attachment || obj->isAttachment())
+        {
+            return shouldRenderAvatar(owner_avatar);
+        }
     }
 
     // Vertical point culling uses the active layer's configured visual band.
