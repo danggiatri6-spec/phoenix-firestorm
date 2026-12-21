@@ -2043,6 +2043,7 @@ void LLAppViewer::flushLFSIO()
 
 bool LLAppViewer::cleanup()
 {
+    getInRealmSessionOwner().stop();
     hybridworld::inrealm::InRealmSlHostBridge::getInstance()->shutdown();
 
 #if LL_VELOPACK
