@@ -17,6 +17,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <sstream>
 #include <iomanip>
@@ -199,6 +200,41 @@ void mat4Mul(const float a[16], const float b[16], float out[16]) {
     }
 }
 
+void buildGlbNodeLocalMatrix(const tinygltf::Node& node, float out[16]) {
+    const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    std::memcpy(out, identity, sizeof(identity));
+    if (node.matrix.size() == 16) {
+        for (int i = 0; i < 16; ++i) out[i] = static_cast<float>(node.matrix[i]);
+        return;
+    }
+    const float tx = node.translation.size() == 3 ? static_cast<float>(node.translation[0]) : 0.0f;
+    const float ty = node.translation.size() == 3 ? static_cast<float>(node.translation[1]) : 0.0f;
+    const float tz = node.translation.size() == 3 ? static_cast<float>(node.translation[2]) : 0.0f;
+    const float sx = node.scale.size() == 3 ? static_cast<float>(node.scale[0]) : 1.0f;
+    const float sy = node.scale.size() == 3 ? static_cast<float>(node.scale[1]) : 1.0f;
+    const float sz = node.scale.size() == 3 ? static_cast<float>(node.scale[2]) : 1.0f;
+    float x = 0.0f, y = 0.0f, z = 0.0f, w = 1.0f;
+    if (node.rotation.size() == 4) {
+        x = static_cast<float>(node.rotation[0]);
+        y = static_cast<float>(node.rotation[1]);
+        z = static_cast<float>(node.rotation[2]);
+        w = static_cast<float>(node.rotation[3]);
+        const float norm = std::sqrt(x*x + y*y + z*z + w*w);
+        if (norm > 1e-8f) { x /= norm; y /= norm; z /= norm; w /= norm; }
+        else { x = y = z = 0.0f; w = 1.0f; }
+    }
+    out[0] = (1.0f - 2.0f*(y*y + z*z)) * sx;
+    out[1] = (2.0f*(x*y + z*w)) * sx;
+    out[2] = (2.0f*(x*z - y*w)) * sx;
+    out[4] = (2.0f*(x*y - z*w)) * sy;
+    out[5] = (1.0f - 2.0f*(x*x + z*z)) * sy;
+    out[6] = (2.0f*(y*z + x*w)) * sy;
+    out[8] = (2.0f*(x*z + y*w)) * sz;
+    out[9] = (2.0f*(y*z - x*w)) * sz;
+    out[10] = (1.0f - 2.0f*(x*x + y*y)) * sz;
+    out[12] = tx; out[13] = ty; out[14] = tz;
+}
+
 void buildTransformMatrix(
     const std::array<float, 3>& pos,
     const std::array<float, 3>& rot_deg,
@@ -305,9 +341,16 @@ void uploadPendingModelToGpu(const std::string& key, const tinygltf::Model& mode
 
                 if (nor_ptr) {
                     const float* n = reinterpret_cast<const float*>(nor_ptr + i * nor_stride);
-                    verts[i].nor[0] = n[0];
-                    verts[i].nor[1] = -n[2];
-                    verts[i].nor[2] = n[1];
+                    // Transform normals with the node linear matrix, then convert
+                    // glTF Y-up to the viewer's Z-up coordinate system.
+                    float nx = node_mat[0] * n[0] + node_mat[4] * n[1] + node_mat[8] * n[2];
+                    float ny = node_mat[1] * n[0] + node_mat[5] * n[1] + node_mat[9] * n[2];
+                    float nz = node_mat[2] * n[0] + node_mat[6] * n[1] + node_mat[10] * n[2];
+                    const float nl = std::sqrt(nx*nx + ny*ny + nz*nz);
+                    if (nl > 1e-8f) { nx /= nl; ny /= nl; nz /= nl; }
+                    verts[i].nor[0] = nx;
+                    verts[i].nor[1] = -nz;
+                    verts[i].nor[2] = ny;
                 } else {
                     verts[i].nor[0] = 0.0f;
                     verts[i].nor[1] = 0.0f;
@@ -378,23 +421,43 @@ void uploadPendingModelToGpu(const std::string& key, const tinygltf::Model& mode
         }
     };
 
-    float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
-    for (const auto& node : model.nodes) {
-        if (node.mesh >= 0 && node.mesh < static_cast<int>(model.meshes.size())) {
-            float node_mat[16];
-            std::memcpy(node_mat, identity, sizeof(identity));
-            if (node.translation.size() == 3) {
-                node_mat[12] = static_cast<float>(node.translation[0]);
-                node_mat[13] = static_cast<float>(node.translation[1]);
-                node_mat[14] = static_cast<float>(node.translation[2]);
+    const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    std::unordered_set<int> active_nodes;
+    std::function<void(int, const float*, unsigned int)> visit_node =
+        [&](int node_index, const float* parent_mat, unsigned int depth) {
+            if (node_index < 0 || node_index >= static_cast<int>(model.nodes.size()) ||
+                depth > 128 || !active_nodes.insert(node_index).second) return;
+            const auto& node = model.nodes[node_index];
+            float local_mat[16], world_mat[16];
+            buildGlbNodeLocalMatrix(node, local_mat);
+            mat4Mul(parent_mat, local_mat, world_mat);
+            if (node.mesh >= 0 && node.mesh < static_cast<int>(model.meshes.size())) {
+                processMesh(model.meshes[node.mesh], world_mat);
             }
-            processMesh(model.meshes[node.mesh], node_mat);
+            for (int child : node.children) visit_node(child, world_mat, depth + 1);
+            active_nodes.erase(node_index);
+        };
+
+    bool visited_scene_nodes = false;
+    if (!model.scenes.empty()) {
+        int scene_index = model.defaultScene >= 0 &&
+            model.defaultScene < static_cast<int>(model.scenes.size()) ? model.defaultScene : 0;
+        for (int root_node : model.scenes[scene_index].nodes) {
+            visit_node(root_node, identity, 0);
+            visited_scene_nodes = true;
+        }
+    } else if (!model.nodes.empty()) {
+        std::unordered_set<int> child_nodes;
+        for (const auto& node : model.nodes) for (int child : node.children) child_nodes.insert(child);
+        for (size_t i = 0; i < model.nodes.size(); ++i) {
+            if (child_nodes.find(static_cast<int>(i)) == child_nodes.end()) {
+                visit_node(static_cast<int>(i), identity, 0);
+                visited_scene_nodes = true;
+            }
         }
     }
-    if (gpu.primitives.empty()) {
-        for (const auto& mesh : model.meshes) {
-            processMesh(mesh, identity);
-        }
+    if (!visited_scene_nodes) {
+        for (const auto& mesh : model.meshes) processMesh(mesh, identity);
     }
     if (gpu.bbox_min[0] > gpu.bbox_max[0]) {
         gpu.bbox_min[0] = gpu.bbox_min[1] = gpu.bbox_min[2] = -0.5f;
