@@ -17,6 +17,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <unordered_map>
 
@@ -380,6 +381,34 @@ void uploadPendingModelToGpu(const std::string& key, const tinygltf::Model& mode
 
 InRealmSceneBuilder::~InRealmSceneBuilder() = default;
 
+bool InRealmSceneBuilder::validateCloudModelBytes(
+    const std::vector<uint8_t>& glb_bytes,
+    std::string& out_error) const
+{
+    if (glb_bytes.empty() || glb_bytes.size() > std::numeric_limits<unsigned int>::max())
+    {
+        out_error = "GLB asset is empty or exceeds the supported size";
+        return false;
+    }
+
+    tinygltf::TinyGLTF loader;
+    tinygltf::Model model;
+    std::string err, warn;
+    if (!loader.LoadBinaryFromMemory(
+            &model, &err, &warn, glb_bytes.data(),
+            static_cast<unsigned int>(glb_bytes.size())))
+    {
+        out_error = "GLB parse failed: " + err;
+        return false;
+    }
+    if (model.meshes.empty())
+    {
+        out_error = "GLB asset contains no meshes";
+        return false;
+    }
+    return true;
+}
+
 void InRealmSceneBuilder::setAnchorPosition(const std::array<float, 3>& anchor) {
     std::lock_guard<std::mutex> lk(mtx_);
     anchor_pos_ = anchor;
@@ -396,6 +425,7 @@ bool InRealmSceneBuilder::loadCloudModel(
     const std::string& cloud_asset_path,
     const std::vector<uint8_t>& glb_bytes,
     const std::array<float, 3>& pos,
+    const std::array<float, 3>& model_anchor,
     const std::array<float, 4>& quat_xyzw,
     const std::array<float, 3>& scl,
     std::string& out_error)
@@ -438,6 +468,8 @@ bool InRealmSceneBuilder::loadCloudModel(
     item.kind = "glb";
     item.cloud_asset_path = cloud_asset_path;
     item.position = pos;
+    item.anchor_position = model_anchor;
+    item.has_anchor_position = true;
     item.rotation_deg = {0.0f, 0.0f, yaw_rad * (180.0f / 3.1415926535f)};
     item.scale = scl;
     item.model_key = key;
@@ -734,10 +766,12 @@ void InRealmSceneBuilder::renderAll(const std::array<float, 3>& /*camera_pos*/) 
             }
             if (!has_gpu_model) continue;
 
+            const std::array<float, 3>& item_anchor =
+                item.has_anchor_position ? item.anchor_position : anchor;
             std::array<float, 3> wpos = {
-                anchor[0] + item.position[0],
-                anchor[1] + item.position[1],
-                anchor[2] + item.position[2]
+                item_anchor[0] + item.position[0],
+                item_anchor[1] + item.position[1],
+                item_anchor[2] + item.position[2]
             };
             float model_mat[16], mvp[16];
             buildTransformMatrix(wpos, item.rotation_deg, item.scale, model_mat);
@@ -771,9 +805,11 @@ void InRealmSceneBuilder::renderAll(const std::array<float, 3>& /*camera_pos*/) 
         const bool is_placeholder = item.model_key.empty();
         if (!is_sel && !is_placeholder) continue;
 
-        float cx = anchor[0] + item.position[0];
-        float cy = anchor[1] + item.position[1];
-        float cz = anchor[2] + item.position[2];
+        const std::array<float, 3>& item_anchor =
+            item.has_anchor_position ? item.anchor_position : anchor;
+        float cx = item_anchor[0] + item.position[0];
+        float cy = item_anchor[1] + item.position[1];
+        float cz = item_anchor[2] + item.position[2];
 
         float bmin[3] = {-0.6f, -0.6f, 0.0f};
         float bmax[3] = {0.6f, 0.6f, 1.8f};
