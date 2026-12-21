@@ -110,7 +110,7 @@ out vec3 v_nor;
 out vec2 v_uv;
 
 void main() {
-    v_nor = normalize(mat3(u_model) * a_nor);
+    v_nor = normalize(transpose(inverse(mat3(u_model))) * a_nor);
     v_uv = a_uv;
     gl_Position = u_mvp * vec4(a_pos, 1.0);
 }
@@ -199,6 +199,34 @@ void mat4Mul(const float a[16], const float b[16], float out[16]) {
                 a[3 * 4 + row] * b[col * 4 + 3];
         }
     }
+}
+
+bool transformNormalByMatrix(const float matrix[16], const float normal[3], float out[3]) {
+    // Inverse-transpose of the upper-left 3x3 matrix (column-major storage).
+    const float a = matrix[0], b = matrix[4], c = matrix[8];
+    const float d = matrix[1], e = matrix[5], f = matrix[9];
+    const float g = matrix[2], h = matrix[6], i = matrix[10];
+    const float c00 = e * i - f * h;
+    const float c01 = f * g - d * i;
+    const float c02 = d * h - e * g;
+    const float c10 = c * h - b * i;
+    const float c11 = a * i - c * g;
+    const float c12 = b * g - a * h;
+    const float c20 = b * f - c * e;
+    const float c21 = c * d - a * f;
+    const float c22 = a * e - b * d;
+    const float determinant = a * c00 + b * c01 + c * c02;
+    if (!std::isfinite(determinant) || std::fabs(determinant) < 1e-12f) return false;
+    const float inv_det = 1.0f / determinant;
+    float x = (c00 * normal[0] + c01 * normal[1] + c02 * normal[2]) * inv_det;
+    float y = (c10 * normal[0] + c11 * normal[1] + c12 * normal[2]) * inv_det;
+    float z = (c20 * normal[0] + c21 * normal[1] + c22 * normal[2]) * inv_det;
+    const float length = std::sqrt(x * x + y * y + z * z);
+    if (!std::isfinite(length) || length < 1e-8f) return false;
+    out[0] = x / length;
+    out[1] = y / length;
+    out[2] = z / length;
+    return true;
 }
 
 void buildGlbNodeLocalMatrix(const tinygltf::Node& node, float out[16]) {
@@ -343,16 +371,17 @@ void uploadPendingModelToGpu(const std::string& key, const tinygltf::Model& mode
 
                 if (nor_ptr) {
                     const float* n = reinterpret_cast<const float*>(nor_ptr + i * nor_stride);
-                    // Transform normals with the node linear matrix, then convert
-                    // glTF Y-up to the viewer's Z-up coordinate system.
-                    float nx = node_mat[0] * n[0] + node_mat[4] * n[1] + node_mat[8] * n[2];
-                    float ny = node_mat[1] * n[0] + node_mat[5] * n[1] + node_mat[9] * n[2];
-                    float nz = node_mat[2] * n[0] + node_mat[6] * n[1] + node_mat[10] * n[2];
-                    const float nl = std::sqrt(nx*nx + ny*ny + nz*nz);
-                    if (nl > 1e-8f) { nx /= nl; ny /= nl; nz /= nl; }
-                    verts[i].nor[0] = nx;
-                    verts[i].nor[1] = -nz;
-                    verts[i].nor[2] = ny;
+                    // Use the inverse-transpose for non-uniform node scaling.
+                    float transformed[3] = {0.0f, 0.0f, 1.0f};
+                    if (!transformNormalByMatrix(node_mat, n, transformed))
+                    {
+                        transformed[0] = 0.0f;
+                        transformed[1] = 1.0f;
+                        transformed[2] = 0.0f;
+                    }
+                    verts[i].nor[0] = transformed[0];
+                    verts[i].nor[1] = -transformed[2];
+                    verts[i].nor[2] = transformed[1];
                 } else {
                     verts[i].nor[0] = 0.0f;
                     verts[i].nor[1] = 0.0f;
