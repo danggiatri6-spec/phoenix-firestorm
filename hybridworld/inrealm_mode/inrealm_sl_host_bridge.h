@@ -85,6 +85,7 @@ private:
 
     void updateViewerHudBanner(const InRealmHudBannerState& state);
     void syncNativeOceanHeight();
+    void clearFailedParcelSceneState(const std::string& reason);
 
     std::string cloud_api_base_;
     std::string gateway_token_;
