@@ -705,10 +705,14 @@ void InRealmSceneBuilder::moveSelectedToWorld(const std::array<float, 3>& world_
     std::lock_guard<std::mutex> lk(mtx_);
     if (selected_index_ < 0 || selected_index_ >= static_cast<int>(items_.size())) return;
     if (!items_[selected_index_].can_modify) return;
+    const std::array<float, 3>& item_anchor =
+        items_[selected_index_].has_anchor_position
+            ? items_[selected_index_].anchor_position
+            : anchor_pos_;
     items_[selected_index_].position = {
-        world_pos[0] - anchor_pos_[0],
-        world_pos[1] - anchor_pos_[1],
-        world_pos[2] - anchor_pos_[2]
+        world_pos[0] - item_anchor[0],
+        world_pos[1] - item_anchor[1],
+        world_pos[2] - item_anchor[2]
     };
 }
 
