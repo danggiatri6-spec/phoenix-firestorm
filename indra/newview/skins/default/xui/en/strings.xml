@@ -3388,4 +3388,9 @@ Your current position: [AVATAR_POS]
 
   <!-- <FS:TJ> Launch new instance option from macOS dock> -->
   <string name="FSMacOSNewViewerInstance">New Viewer Instance</string>
+  <string name="Command_InRealm_Controls_Label">InRealm</string>
+  <string name="Command_InRealm_Controls_Tooltip">Open InRealm controls</string>
+  <string name="Command_InRealm_Builder_Label">Scene Builder</string>
+  <string name="Command_InRealm_Builder_Tooltip">Open InRealm Scene Builder</string>
+
 </strings>
