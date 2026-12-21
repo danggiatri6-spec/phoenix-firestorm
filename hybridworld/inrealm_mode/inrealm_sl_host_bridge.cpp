@@ -2145,6 +2145,7 @@ void InRealmSlHostBridge::copyParcelInstanceAsync(
                 body, options, headers);
             LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
             LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
+            if (active_parcel_uuid_ != parcel_uuid) return;
             if (!status)
             {
                 scene_builder_.removeItemById(local_item_id);
@@ -2243,6 +2244,7 @@ void InRealmSlHostBridge::deleteParcelInstanceAsync(
                 options, headers);
             LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
             LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
+            if (active_parcel_uuid_ != parcel_uuid) return;
             if (!status)
             {
                 if (builder_updated_callback_) builder_updated_callback_();
