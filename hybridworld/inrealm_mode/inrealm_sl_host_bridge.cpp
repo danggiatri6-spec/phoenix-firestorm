@@ -959,6 +959,10 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
         bool hide_outside = true;
         std::vector<FloorLayerInfo> new_floor_layers;
 
+        if (req_gen != parcel_request_generation_ || active_parcel_uuid_ != parcel_uuid || !initialized_)
+        {
+            return;
+        }
         controller_.terrainRenderer().clearAll();
         controller_.waterRenderer().clearAll();
 
@@ -1063,6 +1067,8 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
                         anchor,
                         manifest_str,
                         assets_str,
+                        req_gen,
+                        parcel_uuid,
                         load_err))
                 {
                     controller_.onSceneAssetLoadFailed(load_err);
@@ -1070,6 +1076,10 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
                 }
                 else
                 {
+                    if (req_gen != parcel_request_generation_ || active_parcel_uuid_ != parcel_uuid || !initialized_)
+                    {
+                        return;
+                    }
                     bool ocean_enabled = true;
                     if (const auto* oe = layer.if_contains("ocean_enabled"); oe && oe->is_bool())
                     {
@@ -1243,8 +1253,18 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
     const std::array<float, 3>& anchor_pos,
     const std::string& manifest_json,
     const std::string& assets_json,
+    uint64_t request_generation,
+    const std::string& parcel_uuid,
     std::string& out_error)
 {
+    const auto request_is_current = [this, request_generation, &parcel_uuid]() {
+        return initialized_ && parcel_request_generation_ == request_generation &&
+               active_parcel_uuid_ == parcel_uuid;
+    };
+    if (!request_is_current())
+    {
+        return false;
+    }
     try
     {
         boost::json::value manifest_val = boost::json::parse(manifest_json);
@@ -1302,6 +1322,7 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
                 {
                     return false;
                 }
+                if (!request_is_current()) return false;
                 if (!InRealmAssetLoader::decodeHeightmapPng(
                         hm_bytes, terrain.grid_width, terrain.grid_height, terrain.normalized_heights, out_error))
                 {
@@ -1320,6 +1341,7 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
                     {
                         return false;
                     }
+                    if (!request_is_current()) return false;
                     if (!InRealmAssetLoader::decodeSplatmapPng(
                             sm_bytes, terrain.grid_width, terrain.grid_height, terrain.splat_weights, out_error))
                     {
@@ -1335,6 +1357,7 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
             terrain.grid_height = 2;
             terrain.normalized_heights = {0.2f, 0.2f, 0.2f, 0.2f};
         }
+        if (!request_is_current()) return false;
         controller_.terrainRenderer().upsertLayer(terrain);
 
         if (const auto* w_val = manifest.if_contains("water"); w_val && w_val->is_string())
@@ -1348,11 +1371,13 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
                 {
                     return false;
                 }
+                if (!request_is_current()) return false;
                 WaterLayerSpec water;
                 if (!InRealmAssetLoader::parseWaterJson(w_bytes, scene_id, anchor_pos, terrain.size_meters, water, out_error))
                 {
                     return false;
                 }
+                if (!request_is_current()) return false;
                 controller_.waterRenderer().upsertWaterLayer(water);
             }
         }
@@ -1364,6 +1389,7 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
             const auto& content_obj = content_val->as_object();
             if (const auto* models_val = content_obj.if_contains("models"); models_val && models_val->is_array())
             {
+                if (!request_is_current()) return false;
                 scene_builder_.clearCloudModels();
                 for (const auto& m_val : models_val->as_array())
                 {
@@ -1380,6 +1406,7 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
                     {
                         return false;
                     }
+                    if (!request_is_current()) return false;
                     std::array<float, 3> pos{0.0f, 0.0f, 0.0f};
                     if (const auto* pa = m.if_contains("position"); pa && pa->is_array() && pa->as_array().size() == 3)
                     {
@@ -1398,6 +1425,7 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
                         const auto& arr = sa->as_array();
                         scl = {json_to_float(arr[0], 1.0f), json_to_float(arr[1], 1.0f), json_to_float(arr[2], 1.0f)};
                     }
+                    if (!request_is_current()) return false;
                     if (!scene_builder_.loadCloudModel(m_id, m_name, m_asset, glb_bytes, pos, quat, scl, out_error))
                     {
                         return false;
