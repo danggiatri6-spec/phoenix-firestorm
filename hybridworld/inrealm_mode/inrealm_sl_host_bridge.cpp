@@ -118,7 +118,9 @@ bool isRegionZRangeWithinVerticalBand(float min_z_region, float max_z_region)
     {
         const float band_min = l.anchor_z_region + std::min(l.min_z_offset, l.max_z_offset);
         const float band_max = l.anchor_z_region + std::max(l.min_z_offset, l.max_z_offset);
-        if (max_z_region >= band_min && min_z_region <= band_max)
+        // Privacy boundary: render an object only when its complete vertical
+        // bounds fit inside at least one configured visual layer.
+        if (min_z_region >= band_min && max_z_region <= band_max)
         {
             return true;
         }
@@ -1197,8 +1199,10 @@ bool InRealmSlHostBridge::shouldRenderObjectBoundsAgent(const LLVector3& min_age
     const float obj_min_y = llmin(rmin.mV[VY], rmax.mV[VY]);
     const float obj_max_y = llmax(rmin.mV[VY], rmax.mV[VY]);
 
-    return (obj_max_x >= pmin.mV[VX] && obj_min_x <= pmax.mV[VX] &&
-            obj_max_y >= pmin.mV[VY] && obj_min_y <= pmax.mV[VY]);
+    // Do not reveal a sliver of a prim that crosses the parcel boundary.
+    // The complete horizontal AABB must remain inside the agent's parcel.
+    return (obj_min_x >= pmin.mV[VX] && obj_max_x <= pmax.mV[VX] &&
+            obj_min_y >= pmin.mV[VY] && obj_max_y <= pmax.mV[VY]);
 }
 
 bool InRealmSlHostBridge::shouldRenderAvatar(const LLVOAvatar* avatar) const
