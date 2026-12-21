@@ -37,7 +37,8 @@ class LLInRealmSessionOwner
 {
 public:
     LLInRealmSessionOwner() = default;
-    ~LLInRealmSessionOwner();
+    // boost::signals2::connection disconnects itself during destruction.
+    // Viewer-global cleanup is handled explicitly by stop() in disconnectViewer().
 
     LLInRealmSessionOwner(const LLInRealmSessionOwner&) = delete;
     LLInRealmSessionOwner& operator=(const LLInRealmSessionOwner&) = delete;
