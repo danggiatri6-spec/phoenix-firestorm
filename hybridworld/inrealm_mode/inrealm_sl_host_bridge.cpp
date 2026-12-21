@@ -1200,7 +1200,10 @@ bool InRealmSlHostBridge::shouldRenderObjectBoundsAgent(const LLVector3& min_age
     LLParcel* agent_parcel = LLViewerParcelMgr::getInstance()->getAgentParcel();
     if (!region || !agent_parcel)
     {
-        return true;
+        // Fail closed while parcel identity/bounds are unavailable. InRealm's
+        // privacy filter must not briefly expose native SL content during
+        // region crossing or parcel-state initialization.
+        return false;
     }
 
     const LLVector3 rmin = region->getPosRegionFromAgent(min_agent);
