@@ -90,6 +90,10 @@ endif ()
 configure_file(llversioninfovars.h.in llversioninfovars.h @ONLY)
 
 set(viewer_SOURCE_FILES
+    inrealm/llinrealmsessionowner.cpp
+    inrealm/llinrealmstate.cpp
+    inrealm/llinrealmvisibility.cpp
+    inrealm/llinrealmvisibilitydescriptor.cpp
 # <Add FS includes below this line>
     alfloaterregiontracker.cpp
     animationexplorer.cpp
@@ -956,6 +960,9 @@ set(VIEWER_BINARY_NAME "firestorm-bin" CACHE STRING
 
 set(viewer_HEADER_FILES
     CMakeLists.txt
+    inrealm/llinrealmsessionowner.h
+    inrealm/llinrealmstate.h
+    inrealm/llinrealmvisibility.h
     ViewerInstall.cmake
 
 # <Add FS includes below this line>
@@ -3304,3 +3311,22 @@ if (LL_TESTS)
 endif (LL_TESTS)
 
 check_message_template(${VIEWER_BINARY_NAME})
+
+# InRealm2 native scene and rendering modules. Keep Firestorm's own project layout intact.
+add_subdirectory(${CMAKE_SOURCE_DIR}/../hybridworld/inrealm_mode ${CMAKE_BINARY_DIR}/hybridworld_inrealm_mode)
+add_subdirectory(${CMAKE_SOURCE_DIR}/../hybridworld/scene_deployment ${CMAKE_BINARY_DIR}/hybridworld_scene_deployment)
+
+target_link_libraries(${VIEWER_BINARY_NAME}
+    hybridworld_inrealm_mode
+    hybridworld_scene_deployment
+)
+
+if (MSVC)
+  set_property(SOURCE
+    inrealm/llinrealmsessionowner.cpp
+    inrealm/llinrealmstate.cpp
+    inrealm/llinrealmvisibility.cpp
+    inrealm/llinrealmvisibilitydescriptor.cpp
+    APPEND PROPERTY COMPILE_OPTIONS /utf-8)
+endif()
+

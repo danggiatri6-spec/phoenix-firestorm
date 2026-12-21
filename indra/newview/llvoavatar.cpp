@@ -25,6 +25,7 @@
  */
 
 #include "llviewerprecompiledheaders.h"
+#include "inrealm_sl_host_bridge.h"
 
 #include "llvoavatar.h"
 
@@ -6021,7 +6022,11 @@ void LLVOAvatar::updateVisibility()
 {
     bool visible = false;
 
-    if (mIsDummy)
+    if (!hybridworld::inrealm::InRealmSlHostBridge::getInstance()->shouldRenderAvatar(this))
+    {
+        visible = false;
+    }
+    else if (mIsDummy)
     {
         visible = false;
     }
@@ -6031,7 +6036,19 @@ void LLVOAvatar::updateVisibility()
     }
     else
     {
-        if (!mDrawable->getSpatialGroup() || mDrawable->getSpatialGroup()->isVisible())
+        // Avatar spatial extents include the animated body pose, unlike the
+        // root-position test above. Cull the whole avatar if any body part
+        // crosses the InRealm parcel or vertical privacy boundary.
+        const LLVector4a* avatar_extents = mDrawable->getSpatialExtents();
+        const LLVector3 avatar_min_agent(avatar_extents[0].getF32ptr());
+        const LLVector3 avatar_max_agent(avatar_extents[1].getF32ptr());
+        if (!isSelf() &&
+            !hybridworld::inrealm::InRealmSlHostBridge::getInstance()->shouldRenderAvatarBoundsAgent(
+                avatar_min_agent, avatar_max_agent))
+        {
+            visible = false;
+        }
+        else if (!mDrawable->getSpatialGroup() || mDrawable->getSpatialGroup()->isVisible())
         {
             visible = true;
         }

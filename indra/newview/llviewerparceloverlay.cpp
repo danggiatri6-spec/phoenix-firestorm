@@ -273,6 +273,58 @@ bool LLViewerParcelOverlay::encroachesOnNearbyParcel(const std::vector<LLBBox>& 
     return false;
 }
 
+bool LLViewerParcelOverlay::crossesParcelBoundaryRegion(const LLVector3& min_region, const LLVector3& max_region) const
+{
+    // Normalize the input here so callers cannot bypass the region-edge check
+    // by supplying the two corners in reverse order.
+    const F32 min_x = llmin(min_region.mV[VX], max_region.mV[VX]);
+    const F32 max_x = llmax(min_region.mV[VX], max_region.mV[VX]);
+    const F32 min_y = llmin(min_region.mV[VY], max_region.mV[VY]);
+    const F32 max_y = llmax(min_region.mV[VY], max_region.mV[VY]);
+
+    // Missing ownership data is not safe for privacy decisions. Fail closed.
+    if (!mOwnership || mRegionSize <= 0 || mParcelGridsPerEdge <= 0)
+    {
+        return true;
+    }
+
+    // The ownership overlay stores parcel boundary flags on a 4m grid.
+    // Fail closed for boxes extending beyond this region.
+    if (min_x < 0.f || min_y < 0.f ||
+        max_x > static_cast<F32>(mRegionSize) ||
+        max_y > static_cast<F32>(mRegionSize))
+    {
+        return true;
+    }
+    const S32 left = llclamp(S32(min_x / PARCEL_GRID_STEP_METERS), 0, mParcelGridsPerEdge - 1);
+    const S32 right = llclamp(S32(max_x / PARCEL_GRID_STEP_METERS), 0, mParcelGridsPerEdge - 1);
+    const S32 bottom = llclamp(S32(min_y / PARCEL_GRID_STEP_METERS), 0, mParcelGridsPerEdge - 1);
+    const S32 top = llclamp(S32(max_y / PARCEL_GRID_STEP_METERS), 0, mParcelGridsPerEdge - 1);
+
+    for (S32 row = bottom; row <= top; ++row)
+    {
+        for (S32 col = left; col <= right; ++col)
+        {
+            // A west-line flag marks a parcel boundary at this cell's left edge.
+            if (col > 0 && min_x < col * PARCEL_GRID_STEP_METERS &&
+                max_x > col * PARCEL_GRID_STEP_METERS &&
+                (mOwnership[row * mParcelGridsPerEdge + col] & PARCEL_WEST_LINE))
+            {
+                return true;
+            }
+
+            // A south-line flag marks a parcel boundary at this cell's bottom edge.
+            if (row > 0 && min_y < row * PARCEL_GRID_STEP_METERS &&
+                max_y > row * PARCEL_GRID_STEP_METERS &&
+                (mOwnership[row * mParcelGridsPerEdge + col] & PARCEL_SOUTH_LINE))
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool LLViewerParcelOverlay::isSoundLocal(const LLVector3& pos) const
 {
     S32 row =    S32(pos.mV[VY] / PARCEL_GRID_STEP_METERS);

@@ -25,6 +25,7 @@
  */
 
 #include "llviewerprecompiledheaders.h"
+#include "inrealm_sl_host_bridge.h"
 
 #include "llspatialpartition.h"
 
@@ -4353,6 +4354,35 @@ void LLCullResult::pushDrawableGroup(LLSpatialGroup* group)
 
 void LLCullResult::pushDrawable(LLDrawable* drawable)
 {
+    if (drawable)
+    {
+        const LLViewerObject* vobj = drawable->getVObj();
+        if (vobj && !vobj->isAvatar())
+        {
+            auto& inrealm = hybridworld::inrealm::InRealmSlHostBridge::getInstance();
+            if (!inrealm->shouldRenderObject(vobj))
+            {
+                return;
+            }
+
+            // HUDs inherit owner-avatar visibility but are viewer overlays,
+            // so do not apply ordinary parcel AABB clipping to their geometry.
+            if (!vobj->isHUDAttachment())
+            {
+                // Use the object's oriented bounds, converted to an exact
+                // agent-space AABB. A scale-derived sphere is safe but can hide
+                // nearby objects unnecessarily, while unrotated cached extents
+                // can expose corners that cross the parcel privacy boundary.
+                const LLBBox object_bounds = vobj->getBoundingBoxAgent().getAxisAligned();
+                const LLVector3 min_agent = object_bounds.getMinAgent();
+                const LLVector3 max_agent = object_bounds.getMaxAgent();
+                if (!inrealm->shouldRenderObjectBoundsAgent(min_agent, max_agent))
+                {
+                    return;
+                }
+            }
+        }
+    }
 #if LL_DEBUG_CULL_RESULT
     // drawable must NOT be in the visible list already
     llassert(std::find(&mVisibleList[0], mVisibleListEnd, drawable) == mVisibleListEnd);

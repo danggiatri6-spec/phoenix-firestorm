@@ -25,6 +25,7 @@
  */
 
 #include "llviewerprecompiledheaders.h"
+#include "inrealm_sl_host_bridge.h"
 
 #include "lldrawpoolterrain.h"
 
@@ -144,6 +145,10 @@ void LLDrawPoolTerrain::endDeferredPass(S32 pass)
 
 void LLDrawPoolTerrain::renderDeferred(S32 pass)
 {
+    if (!hybridworld::inrealm::InRealmSlHostBridge::getInstance()->shouldRenderSlNativeTerrain())
+    {
+        return;
+    }
     LL_PROFILE_ZONE_SCOPED_CATEGORY_DRAWPOOL; //LL_RECORD_BLOCK_TIME(FTM_RENDER_TERRAIN);
     if (mDrawFace.empty())
     {
@@ -186,6 +191,10 @@ void LLDrawPoolTerrain::endShadowPass(S32 pass)
 
 void LLDrawPoolTerrain::renderShadow(S32 pass)
 {
+    if (!hybridworld::inrealm::InRealmSlHostBridge::getInstance()->shouldRenderSlNativeTerrain())
+    {
+        return;
+    }
     LL_PROFILE_ZONE_SCOPED_CATEGORY_DRAWPOOL; //LL_RECORD_BLOCK_TIME(FTM_SHADOW_TERRAIN);
     if (mDrawFace.empty())
     {

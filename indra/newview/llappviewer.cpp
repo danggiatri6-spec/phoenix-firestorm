@@ -27,6 +27,8 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "llappviewer.h"
+#include "inrealm/llinrealmsessionowner.h"
+#include "inrealm_sl_host_bridge.h"
 
 // Viewer includes
 #include "llversioninfo.h"
@@ -415,6 +417,13 @@ bool gDoDisconnect = false;
 // We don't want anyone, especially threads working on the graphics pipeline,
 // to have to block due to this WorkQueue being full.
 WorkQueue gMainloopWork("mainloop", 1024*1024);
+
+// Region-session observer is lazily constructed after the global LLAgent.
+static LLInRealmSessionOwner& getInRealmSessionOwner()
+{
+    static LLInRealmSessionOwner owner;
+    return owner;
+}
 
 ////////////////////////////////////////////////////////////
 // Internal globals... that should be removed.
@@ -2034,6 +2043,9 @@ void LLAppViewer::flushLFSIO()
 
 bool LLAppViewer::cleanup()
 {
+    getInRealmSessionOwner().stop();
+    hybridworld::inrealm::InRealmSlHostBridge::getInstance()->shutdown();
+
 #if LL_VELOPACK
     // Apply any pending Velopack update before shutdown
     if (velopack_is_update_pending())
@@ -7091,6 +7103,9 @@ void LLAppViewer::idleNetwork()
 
 void LLAppViewer::disconnectViewer()
 {
+    // Stop region callbacks before gAgent and region state are torn down.
+    getInRealmSessionOwner().stop();
+
     if (gDisconnected)
     {
         return;
@@ -7502,6 +7517,9 @@ void LLAppViewer::handleLoginComplete()
     {
         gDebugInfo["MainloopTimeoutState"] = LLAppViewer::instance()->mMainloopTimeout->getState();
     }
+
+    // Start observing the current SL region after login establishes Agent context.
+    getInRealmSessionOwner().start();
 
     mOnLoginCompleted();
 

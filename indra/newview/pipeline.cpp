@@ -25,6 +25,11 @@
  */
 
 #include "llviewerprecompiledheaders.h"
+#include "inrealm_sl_host_bridge.h"
+
+namespace hybridworld::inrealm {
+void renderInRealmWorldFilter(double elapsed_seconds);
+}
 
 #include "pipeline.h"
 
@@ -4416,6 +4421,15 @@ void LLPipeline::renderGeomPostDeferred(LLCamera& camera)
     setupHWLights();
 
     gGL.setSceneBlendType(LLRender::BT_ALPHA);
+
+    if (!sRenderingHUDs && !gCubeSnapshot && &camera == LLViewerCamera::getInstance())
+    {
+        hybridworld::inrealm::InRealmSlHostBridge::getInstance()->renderWorldPass(
+            gFrameTimeSeconds,
+            LLViewerCamera::getInstance()->getOrigin()
+        );
+    }
+
     gGL.setColorMask(true, false);
 
     pool_set_t::iterator iter1 = mPools.begin();
@@ -4506,6 +4520,17 @@ void LLPipeline::renderGeomPostDeferred(LLCamera& camera)
     gGLLastMatrix = NULL;
     gGL.matrixMode(LLRender::MM_MODELVIEW);
     gGL.loadMatrix(gGLModelView);
+
+    if (!sRenderingHUDs && !gCubeSnapshot && &camera == LLViewerCamera::getInstance())
+    {
+        hybridworld::inrealm::InRealmSlHostBridge::getInstance()->renderPostAlphaPass(
+            gFrameTimeSeconds,
+            LLViewerCamera::getInstance()->getOrigin()
+        );
+        hybridworld::inrealm::renderInRealmWorldFilter(gFrameTimeSeconds);
+        // Every InRealm sky, water, weather and fullscreen pass must leave alpha writable.
+        gGL.setColorMask(true, true);
+    }
 
     if (!gCubeSnapshot)
     {

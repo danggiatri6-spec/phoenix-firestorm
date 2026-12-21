@@ -1,0 +1,286 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes" ?>
+<floater
+ can_close="true"
+ can_minimize="true"
+ can_resize="false"
+ height="404"
+ layout="topleft"
+ name="inrealm_control"
+ save_rect="true"
+ title="InRealm Controls"
+ width="328">
+    <!-- Always-visible ON / OFF header -->
+    <button
+     height="26"
+     image_color="0.06 0.68 0.72 1"
+     label="InRealm: ON"
+     label_color="1 1 1 1"
+     layout="topleft"
+     left="10"
+     name="btn_inrealm_on"
+     top="10"
+     width="150">
+        <button.commit_callback
+         function="InRealm.SetMode"
+         parameter="on" />
+    </button>
+    <button
+     height="26"
+     label="InRealm: OFF"
+     layout="topleft"
+     left="168"
+     name="btn_inrealm_off"
+     top="10"
+     width="150">
+        <button.commit_callback
+         function="InRealm.SetMode"
+         parameter="off" />
+    </button>
+
+    <!-- Compact 4-Tab Container (no tall scrolling!) -->
+    <tab_container
+     bg_opaque_color="0.16 0.16 0.18 1"
+     follows="all"
+     height="312"
+     layout="topleft"
+     left="10"
+     name="inrealm_tabs"
+     tab_position="top"
+     top="44"
+     width="308">
+
+        <!-- Tab 1: Sky / Time / Weather / Aurora -->
+        <panel
+         border="true"
+         height="288"
+         label="Sky"
+         layout="topleft"
+         name="tab_inrealm_sky"
+         width="304">
+            <text follows="left|top" font="SansSerifBold" height="16" layout="topleft" left="10" name="lbl_time_of_day" top="10" width="284">Time of Day</text>
+            <button height="24" label="Morning" layout="topleft" left="10"  name="btn_time_morning" top="28" width="67">
+                <button.commit_callback function="InRealm.Time" parameter="morning" />
+            </button>
+            <button height="24" label="Noon"    layout="topleft" left="82"  name="btn_time_noon"    top="28" width="67">
+                <button.commit_callback function="InRealm.Time" parameter="noon" />
+            </button>
+            <button height="24" label="Evening" layout="topleft" left="154" name="btn_time_evening" top="28" width="67">
+                <button.commit_callback function="InRealm.Time" parameter="evening" />
+            </button>
+            <button height="24" label="Night"   layout="topleft" left="226" name="btn_time_night"   top="28" width="68">
+                <button.commit_callback function="InRealm.Time" parameter="night" />
+            </button>
+
+            <text follows="left|top" font="SansSerifBold" height="16" layout="topleft" left="10" name="lbl_weather" top="58" width="284">Weather System</text>
+            <button height="22" label="Clear"  layout="topleft" left="10"  name="btn_weather_clear"    top="76" width="54">
+                <button.commit_callback function="InRealm.Weather" parameter="clear" />
+            </button>
+            <button height="22" label="Cloudy" layout="topleft" left="68"  name="btn_weather_overcast" top="76" width="54">
+                <button.commit_callback function="InRealm.Weather" parameter="overcast" />
+            </button>
+            <button height="22" label="Rain"   layout="topleft" left="126" name="btn_weather_rain"     top="76" width="54">
+                <button.commit_callback function="InRealm.Weather" parameter="rain" />
+            </button>
+            <button height="22" label="Snow"   layout="topleft" left="184" name="btn_weather_snow"     top="76" width="54">
+                <button.commit_callback function="InRealm.Weather" parameter="snow" />
+            </button>
+            <button height="22" label="Storm"  layout="topleft" left="242" name="btn_weather_storm"    top="76" width="52">
+                <button.commit_callback function="InRealm.Weather" parameter="storm" />
+            </button>
+
+            <slider decimal_digits="2" follows="left|top" height="18" increment="0.02" initial_value="0.62" label="Sun Angle"     label_width="92" layout="topleft" left="10" max_val="0.98"  min_val="-0.30" name="slider_inrealm_sun"       show_text="true" top="106" width="284">
+                <slider.commit_callback function="InRealm.Slider" parameter="sun" />
+            </slider>
+            <slider decimal_digits="0" follows="left|top" height="18" increment="5"    initial_value="38"   label="Sun Azimuth"   label_width="92" layout="topleft" left="10" max_val="360"   min_val="0"     name="slider_inrealm_sun_azim"  show_text="true" top="128" width="284">
+                <slider.commit_callback function="InRealm.Slider" parameter="sun_azim" />
+            </slider>
+            <slider decimal_digits="2" follows="left|top" height="18" increment="0.02" initial_value="0.42" label="Moon Angle"    label_width="92" layout="topleft" left="10" max_val="0.92"  min_val="0.05"  name="slider_inrealm_moon_elev" show_text="true" top="150" width="284">
+                <slider.commit_callback function="InRealm.Slider" parameter="moon_elev" />
+            </slider>
+            <slider decimal_digits="0" follows="left|top" height="18" increment="5"    initial_value="48"   label="Moon Azimuth"  label_width="92" layout="topleft" left="10" max_val="360"   min_val="0"     name="slider_inrealm_moon_azim" show_text="true" top="172" width="284">
+                <slider.commit_callback function="InRealm.Slider" parameter="moon_azim" />
+            </slider>
+            <slider decimal_digits="2" follows="left|top" height="18" increment="0.02" initial_value="0.50" label="Moon Phase"    label_width="92" layout="topleft" left="10" max_val="1.0"   min_val="0.0"   name="slider_inrealm_moon"      show_text="true" top="194" width="284">
+                <slider.commit_callback function="InRealm.Slider" parameter="moon" />
+            </slider>
+            <slider decimal_digits="2" follows="left|top" height="18" increment="0.05" initial_value="0.85" label="Star Density"  label_width="92" layout="topleft" left="10" max_val="2.0"   min_val="0.0"   name="slider_inrealm_stars"     show_text="true" top="216" width="284">
+                <slider.commit_callback function="InRealm.Slider" parameter="stars" />
+            </slider>
+            <slider decimal_digits="2" follows="left|top" height="18" increment="0.05" initial_value="0.72" label="Cloud Density" label_width="92" layout="topleft" left="10" max_val="2.5"   min_val="0.0"   name="slider_inrealm_cloud"     show_text="true" top="238" width="284">
+                <slider.commit_callback function="InRealm.Slider" parameter="cloud" />
+            </slider>
+            <slider decimal_digits="2" follows="left|top" height="18" increment="0.05" initial_value="0.00" label="Aurora"        label_width="92" layout="topleft" left="10" max_val="1.5"   min_val="0.0"   name="slider_inrealm_aurora"    show_text="true" top="260" width="284">
+                <slider.commit_callback function="InRealm.Slider" parameter="aurora" />
+            </slider>
+        </panel>
+
+        <!-- Tab 2: Ocean -->
+        <panel
+         border="true"
+         height="288"
+         label="Ocean"
+         layout="topleft"
+         name="tab_inrealm_ocean"
+         width="304">
+            <text follows="left|top" font="SansSerifBold" height="16" layout="topleft" left="10" name="lbl_water" top="8" width="284">Water Style &amp; Ocean Tuning</text>
+            <button height="22" image_color="0.08 0.42 0.62 1" label="Ocean" layout="topleft" left="10" name="btn_water_style_ocean" top="26" width="90">
+                <button.commit_callback function="InRealm.WaterStyle" parameter="ocean" />
+            </button>
+            <button height="22" image_color="0.06 0.68 0.72 1" label="Glass Sea" layout="topleft" left="107" name="btn_water_style_glass" top="26" width="90">
+                <button.commit_callback function="InRealm.WaterStyle" parameter="glass" />
+            </button>
+            <button height="22" image_color="0.18 0.52 0.42 1" label="Seabed: ON" layout="topleft" left="204" name="btn_water_seabed" top="26" width="90">
+                <button.commit_callback function="InRealm.SeabedToggle" parameter="toggle" />
+            </button>
+            <slider decimal_digits="2" follows="left|top" height="18" increment="0.05" initial_value="0.48" label="Wave Height"    label_width="96" layout="topleft" left="10" max_val="2.0" min_val="0.0"  name="slider_inrealm_wave"           show_text="true" top="54"  width="284">
+                <slider.commit_callback function="InRealm.Slider" parameter="wave" />
+            </slider>
+            <slider decimal_digits="2" follows="left|top" height="18" increment="0.05" initial_value="1.05" label="Wave Speed"     label_width="96" layout="topleft" left="10" max_val="4.0" min_val="0.0"  name="slider_inrealm_speed"          show_text="true" top="80"  width="284">
+                <slider.commit_callback function="InRealm.Slider" parameter="speed" />
+            </slider>
+            <slider decimal_digits="2" follows="left|top" height="18" increment="0.05" initial_value="1.25" label="Foam Scale"     label_width="96" layout="topleft" left="10" max_val="3.0" min_val="0.0"  name="slider_inrealm_foam"           show_text="true" top="106"  width="284">
+                <slider.commit_callback function="InRealm.Slider" parameter="foam" />
+            </slider>
+            <slider decimal_digits="2" follows="left|top" height="18" increment="0.05" initial_value="1.00" label="Shore Foam"     label_width="96" layout="topleft" left="10" max_val="3.0" min_val="0.0"  name="slider_inrealm_shore"          show_text="true" top="132" width="284">
+                <slider.commit_callback function="InRealm.Slider" parameter="shore" />
+            </slider>
+            <slider decimal_digits="2" follows="left|top" height="18" increment="0.02" initial_value="0.94" label="Opacity"        label_width="96" layout="topleft" left="10" max_val="1.0" min_val="0.15" name="slider_inrealm_opacity"        show_text="true" top="158" width="284">
+                <slider.commit_callback function="InRealm.Slider" parameter="opacity" />
+            </slider>
+            <slider decimal_digits="2" follows="left|top" height="18" increment="0.05" initial_value="0.92" label="Reflectivity"   label_width="96" layout="topleft" left="10" max_val="1.5" min_val="0.0"  name="slider_inrealm_reflect"        show_text="true" top="184" width="284">
+                <slider.commit_callback function="InRealm.Slider" parameter="reflect" />
+            </slider>
+            <slider decimal_digits="2" follows="left|top" height="18" increment="0.02" initial_value="0.25" label="Water Color"    label_width="96" layout="topleft" left="10" max_val="1.0" min_val="0.0"  name="slider_inrealm_water_hue"      show_text="true" top="210" width="284">
+                <slider.commit_callback function="InRealm.Slider" parameter="water_hue" />
+            </slider>
+            <slider decimal_digits="2" follows="left|top" height="18" increment="0.05" initial_value="0.45" label="Sky Color Sync" label_width="96" layout="topleft" left="10" max_val="1.0" min_val="0.0"  name="slider_inrealm_water_sky_sync" show_text="true" top="236" width="284">
+                <slider.commit_callback function="InRealm.Slider" parameter="water_sky_sync" />
+            </slider>
+        </panel>
+
+        <!-- Tab 3: World Filters -->
+        <panel
+         border="true"
+         height="288"
+         label="Filter"
+         layout="topleft"
+         name="tab_inrealm_filter"
+         width="304">
+            <text follows="left|top" font="SansSerifBold" height="16" layout="topleft" left="10" name="lbl_filters" top="14" width="284">Fullscreen World Filters</text>
+            <button height="28" label="None"    layout="topleft" left="10"  name="btn_filter_none"    top="40" width="90">
+                <button.commit_callback function="InRealm.Filter" parameter="none" />
+            </button>
+            <button height="28" label="Manga"   layout="topleft" left="107" name="btn_filter_manga"   top="40" width="90">
+                <button.commit_callback function="InRealm.Filter" parameter="manga" />
+            </button>
+            <button height="28" label="InkBW"   layout="topleft" left="204" name="btn_filter_inkbw"   top="40" width="90">
+                <button.commit_callback function="InRealm.Filter" parameter="inkbw" />
+            </button>
+            <button height="28" label="Anime"   layout="topleft" left="10"  name="btn_filter_anime"   top="76" width="90">
+                <button.commit_callback function="InRealm.Filter" parameter="anime" />
+            </button>
+            <button height="28" label="Semi"    layout="topleft" left="107" name="btn_filter_semi"    top="76" width="90">
+                <button.commit_callback function="InRealm.Filter" parameter="semi" />
+            </button>
+            <button height="28" label="Cyber"   layout="topleft" left="204" name="btn_filter_cyber"   top="76" width="90">
+                <button.commit_callback function="InRealm.Filter" parameter="cyberpunk" />
+            </button>
+            <button height="28" label="Dream"   layout="topleft" left="10"  name="btn_filter_dream"   top="112" width="90">
+                <button.commit_callback function="InRealm.Filter" parameter="dream" />
+            </button>
+            <button height="28" label="Dark"    layout="topleft" left="107" name="btn_filter_dark"    top="112" width="90">
+                <button.commit_callback function="InRealm.Filter" parameter="dark" />
+            </button>
+
+            <slider decimal_digits="2" follows="left|top" height="18" increment="0.02" initial_value="0.78" label="Filter Strength" label_width="102" layout="topleft" left="10" max_val="1.0" min_val="0.0" name="slider_inrealm_filter_str" show_text="true" top="164" width="284">
+                <slider.commit_callback function="InRealm.Slider" parameter="filter_strength" />
+            </slider>
+        </panel>
+
+        <!-- Tab 4: Scene Move (Payers Only) & Floor Radio Stream URL -->
+        <panel
+         border="true"
+         height="288"
+         label="Scene&amp;Stream"
+         layout="topleft"
+         name="tab_inrealm_scene"
+         width="304">
+            <text follows="left|top" font="SansSerifBold" height="16" layout="topleft" left="10" name="lbl_height" top="10" width="284">Move Scene (Authorized Payers Only)</text>
+            <text follows="left|top" height="14" layout="topleft" left="10" name="lbl_move_z" top="28" width="284">Height (Z)</text>
+            <button height="22" label="-1.5m" layout="topleft" left="10"  name="btn_height_down_big"   top="44" width="67">
+                <button.commit_callback function="InRealm.AdjustHeight" parameter="down 1.5" />
+            </button>
+            <button height="22" label="-0.5m" layout="topleft" left="82"  name="btn_height_down_small" top="44" width="67">
+                <button.commit_callback function="InRealm.AdjustHeight" parameter="down 0.5" />
+            </button>
+            <button height="22" label="+0.5m" layout="topleft" left="154" name="btn_height_up_small"   top="44" width="67">
+                <button.commit_callback function="InRealm.AdjustHeight" parameter="up 0.5" />
+            </button>
+            <button height="22" label="+1.5m" layout="topleft" left="226" name="btn_height_up_big"     top="44" width="68">
+                <button.commit_callback function="InRealm.AdjustHeight" parameter="up 1.5" />
+            </button>
+
+            <text follows="left|top" height="14" layout="topleft" left="10" name="lbl_move_y" top="70" width="284">Forward / Back (Y)</text>
+            <button height="22" label="Back 2m" layout="topleft" left="10"  name="btn_move_back_big"   top="86" width="67">
+                <button.commit_callback function="InRealm.AdjustHeight" parameter="back 2" />
+            </button>
+            <button height="22" label="Back .5" layout="topleft" left="82"  name="btn_move_back_small" top="86" width="67">
+                <button.commit_callback function="InRealm.AdjustHeight" parameter="back 0.5" />
+            </button>
+            <button height="22" label="Fwd .5"  layout="topleft" left="154" name="btn_move_fwd_small"  top="86" width="67">
+                <button.commit_callback function="InRealm.AdjustHeight" parameter="forward 0.5" />
+            </button>
+            <button height="22" label="Fwd 2m"  layout="topleft" left="226" name="btn_move_fwd_big"    top="86" width="68">
+                <button.commit_callback function="InRealm.AdjustHeight" parameter="forward 2" />
+            </button>
+
+            <text follows="left|top" height="14" layout="topleft" left="10" name="lbl_move_x" top="112" width="284">Left / Right (X)</text>
+            <button height="22" label="Left 2m" layout="topleft" left="10"  name="btn_move_left_big"    top="128" width="67">
+                <button.commit_callback function="InRealm.AdjustHeight" parameter="left 2" />
+            </button>
+            <button height="22" label="Left .5" layout="topleft" left="82"  name="btn_move_left_small"  top="128" width="67">
+                <button.commit_callback function="InRealm.AdjustHeight" parameter="left 0.5" />
+            </button>
+            <button height="22" label="Rgt .5"  layout="topleft" left="154" name="btn_move_right_small" top="128" width="67">
+                <button.commit_callback function="InRealm.AdjustHeight" parameter="right 0.5" />
+            </button>
+            <button height="22" label="Rgt 2m"  layout="topleft" left="226" name="btn_move_right_big"   top="128" width="68">
+                <button.commit_callback function="InRealm.AdjustHeight" parameter="right 2" />
+            </button>
+
+            <text follows="left|top" font="SansSerifBold" height="16" layout="topleft" left="10" name="lbl_stream" top="162" width="284">Floor Radio Stream URL (±30m band)</text>
+            <line_editor
+             follows="left|top"
+             height="24"
+             layout="topleft"
+             left="10"
+             max_length_bytes="1024"
+             name="input_inrealm_stream"
+             top="184"
+             width="284" />
+            <button height="26" image_color="0.10 0.58 0.44 1" label="Play Stream" label_color="1 1 1 1" layout="topleft" left="10"  name="btn_stream_play" top="216" width="138">
+                <button.commit_callback function="InRealm.StreamPlay" />
+            </button>
+            <button height="26" label="Stop Stream" layout="topleft" left="156" name="btn_stream_stop" top="216" width="138">
+                <button.commit_callback function="InRealm.StreamStop" />
+            </button>
+            <slider decimal_digits="2" follows="left|top" height="18" increment="0.05" initial_value="1.50" label="Stream Volume" label_width="96" layout="topleft" left="10" max_val="3.0" min_val="0.0" name="slider_inrealm_stream_vol" show_text="true" top="252" width="284">
+                <slider.commit_callback function="InRealm.Slider" parameter="stream_vol" />
+            </slider>
+        </panel>
+    </tab_container>
+
+    <!-- Always-visible Save to Scene footer -->
+    <button
+     height="28"
+     image_color="0.06 0.68 0.72 1"
+     label="Save to Scene (Sync All Visitors)"
+     label_color="1 1 1 1"
+     layout="topleft"
+     left="10"
+     name="btn_save_scene_env"
+     top="364"
+     width="308">
+        <button.commit_callback function="InRealm.SaveEnv" />
+    </button>
+</floater>
