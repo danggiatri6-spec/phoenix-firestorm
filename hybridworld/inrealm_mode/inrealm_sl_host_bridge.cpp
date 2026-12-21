@@ -2234,11 +2234,46 @@ void InRealmSlHostBridge::copyParcelInstanceAsync(
             };
             if (active_parcel_uuid_ != parcel_uuid || parcel_request_generation_ != parcel_generation)
             {
-                // The optimistic local clone belongs to the old parcel/session.
-                // Remove it rather than leaving a viewer-only ghost after a
-                // parcel crossing or InRealm shutdown.
+                // A completed copy on an old parcel must be compensated on the
+                // server; otherwise it becomes an unreachable cloud instance.
                 scene_builder_.removeItemById(local_item_id);
                 if (builder_updated_callback_) builder_updated_callback_();
+                auto deletion = pending_transform_deletes_.find(request_key);
+                if (deletion != pending_transform_deletes_.end())
+                {
+                    const std::string source_local_id = deletion->second;
+                    pending_transform_deletes_.erase(deletion);
+                    deleteParcelInstanceForParcelAsync(
+                        source_local_id, source_instance_id, parcel_uuid, api_base, identity_headers);
+                }
+                if (status)
+                {
+                    const LLSD::Binary& stale_raw =
+                        result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS_RAW].asBinary();
+                    try
+                    {
+                        const auto stale_parsed = boost::json::parse(
+                            std::string(reinterpret_cast<const char*>(stale_raw.data()), stale_raw.size()));
+                        const auto* stale_instance = stale_parsed.is_object()
+                            ? stale_parsed.as_object().if_contains("instance") : nullptr;
+                        const std::string stale_cloud_id = stale_instance && stale_instance->is_object()
+                            ? json_get_string(stale_instance->as_object(), "id") : "";
+                        if (!stale_cloud_id.empty())
+                            deleteParcelInstanceForParcelAsync(
+                                local_item_id, stale_cloud_id, parcel_uuid, api_base, identity_headers);
+                    }
+                    catch (const std::exception& e)
+                    {
+                        LL_WARNS("InRealm") << "Unable to compensate stale parcel copy: "
+                                            << e.what() << LL_ENDL;
+                    }
+                }
+                auto queued_copies = pending_transform_copies_.find(request_key);
+                if (queued_copies != pending_transform_copies_.end())
+                {
+                    for (const PendingParcelCopy& copy : queued_copies->second)
+                        scene_builder_.removeItemById(copy.local_item_id);
+                }
                 transform_requests_in_flight_.erase(request_key);
                 pending_transform_updates_.erase(request_key);
                 pending_transform_deletes_.erase(request_key);
@@ -2343,8 +2378,23 @@ void InRealmSlHostBridge::updateParcelInstanceAsync(const SceneBuilderItem& item
 
             if (active_parcel_uuid_ != parcel_uuid || parcel_request_generation_ != parcel_generation)
             {
+                auto deletion = pending_transform_deletes_.find(request_key);
+                if (deletion != pending_transform_deletes_.end())
+                {
+                    const std::string local_item_id = deletion->second;
+                    pending_transform_deletes_.erase(deletion);
+                    deleteParcelInstanceForParcelAsync(
+                        local_item_id, instance_id, parcel_uuid, api_base, identity_headers);
+                }
+                auto queued_copies = pending_transform_copies_.find(request_key);
+                if (queued_copies != pending_transform_copies_.end())
+                {
+                    for (const PendingParcelCopy& copy : queued_copies->second)
+                        scene_builder_.removeItemById(copy.local_item_id);
+                    pending_transform_copies_.erase(queued_copies);
+                    if (builder_updated_callback_) builder_updated_callback_();
+                }
                 pending_transform_updates_.erase(request_key);
-                pending_transform_deletes_.erase(request_key);
                 transform_requests_in_flight_.erase(request_key);
                 return;
             }
@@ -2386,6 +2436,40 @@ void InRealmSlHostBridge::updateParcelInstanceAsync(const SceneBuilderItem& item
                 if (copies->second.empty()) pending_transform_copies_.erase(copies);
                 copyParcelInstanceAsync(instance_id, next.local_item_id, next.offset);
             }
+        });
+}
+
+void InRealmSlHostBridge::deleteParcelInstanceForParcelAsync(
+    const std::string& local_item_id,
+    const std::string& cloud_instance_id,
+    const std::string& parcel_uuid,
+    const std::string& api_base,
+    const std::vector<std::pair<std::string, std::string>>& identity_headers)
+{
+    if (parcel_uuid.empty() || cloud_instance_id.empty() || api_base.empty()) return;
+    LLCoros::instance().launch("InRealmCompensatingParcelDeleteCoro",
+        [this, local_item_id, cloud_instance_id, parcel_uuid, api_base, identity_headers]() {
+            auto options = std::make_shared<LLCore::HttpOptions>();
+            options->setFollowRedirects(false);
+            auto headers = std::make_shared<LLCore::HttpHeaders>();
+            for (const auto& entry : identity_headers) headers->append(entry.first, entry.second);
+            auto request = std::make_shared<LLCore::HttpRequest>();
+            auto adapter = std::make_shared<LLCoreHttpUtil::HttpCoroutineAdapter>(
+                "InRealmCompensatingParcelDelete", LLCore::HttpRequest::DEFAULT_POLICY_ID);
+            LLSD result = adapter->deleteAndSuspend(
+                request,
+                api_base + "/api/v1/inrealm/parcels/" + parcel_uuid + "/instances/" + cloud_instance_id,
+                options, headers);
+            LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
+            LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
+            if (!status)
+            {
+                LL_WARNS("InRealm") << "Compensating parcel delete failed for " << cloud_instance_id
+                                    << ": " << status.toString() << LL_ENDL;
+                return;
+            }
+            scene_builder_.removeItemById(local_item_id);
+            if (builder_updated_callback_) builder_updated_callback_();
         });
 }
 
@@ -2440,14 +2524,17 @@ void InRealmSlHostBridge::deleteParcelInstanceAsync(
             LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
             LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
 
-            if (active_parcel_uuid_ != parcel_uuid || parcel_request_generation_ != parcel_generation)
+            const bool request_is_stale =
+                active_parcel_uuid_ != parcel_uuid || parcel_request_generation_ != parcel_generation;
+            transform_requests_in_flight_.erase(request_key);
+            pending_transform_updates_.erase(request_key);
+            pending_transform_deletes_.erase(request_key);
+            if (request_is_stale && !status)
             {
-                transform_requests_in_flight_.erase(request_key);
-                pending_transform_updates_.erase(request_key);
-                pending_transform_deletes_.erase(request_key);
+                LL_WARNS("InRealm") << "Deleting stale-parcel instance failed: "
+                                    << status.toString() << LL_ENDL;
                 return;
             }
-            transform_requests_in_flight_.erase(request_key);
             pending_transform_updates_.erase(request_key);
             pending_transform_deletes_.erase(request_key);
             if (!status)
