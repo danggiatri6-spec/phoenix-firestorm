@@ -17,12 +17,13 @@ bool InRealm::RegionContextTracker::observe(
     const std::string& region_id,
     std::uint64_t region_handle)
 {
-    const bool changed = mHasContext &&
-        (mRegionID != region_id || mRegionHandle != region_handle);
+    const bool changed = mHasObserved &&
+        (!mHasContext || mRegionID != region_id || mRegionHandle != region_handle);
 
+    mHasObserved = true;
+    mHasContext = true;
     mRegionID = region_id;
     mRegionHandle = region_handle;
-    mHasContext = true;
     return changed;
 }
 
@@ -33,6 +34,14 @@ bool InRealm::RegionContextTracker::clear()
     mRegionID.clear();
     mRegionHandle = 0;
     return had_context;
+}
+
+void InRealm::RegionContextTracker::reset()
+{
+    mHasObserved = false;
+    mHasContext = false;
+    mRegionID.clear();
+    mRegionHandle = 0;
 }
 
 void LLInRealmSessionOwner::start()
@@ -55,14 +64,14 @@ void LLInRealmSessionOwner::start()
 
 void LLInRealmSessionOwner::stop()
 {
-    // Disconnect first, while LLAgent and its signal still exist.
+    // Disconnect the callback before clearing the session context.
     if (mRegionChangedConnection.connected())
     {
         mRegionChangedConnection.disconnect();
     }
 
     mStarted = false;
-    mRegionContext.clear();
+    mRegionContext.reset();
     mState.resetForViewerDisconnect();
 }
 
