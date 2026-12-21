@@ -563,6 +563,14 @@ void InRealmSlHostBridge::fetchInventoryAsync()
             return;
         }
 
+        // The claim request may suspend across logout or another refresh.
+        // Do not continue with a stale identity or issue a second request unnecessarily.
+        if (!initialized_ || inventory_request_generation_ != request_generation ||
+            self_avatar_id_.asString() != requested_avatar_uuid)
+        {
+            return;
+        }
+
         auto get_request = std::make_shared<LLCore::HttpRequest>();
         auto get_headers = std::make_shared<LLCore::HttpHeaders>();
         for (const auto& entry : this->buildSlIdentityHeaders()) get_headers->append(entry.first, entry.second);
