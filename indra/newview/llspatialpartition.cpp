@@ -4357,7 +4357,7 @@ void LLCullResult::pushDrawable(LLDrawable* drawable)
     if (drawable)
     {
         const LLViewerObject* vobj = drawable->getVObj();
-        if (vobj && !vobj->isAvatar() && !vobj->isHUDAttachment())
+        if (vobj && !vobj->isAvatar())
         {
             auto& inrealm = hybridworld::inrealm::InRealmSlHostBridge::getInstance();
             if (!inrealm->shouldRenderObject(vobj))
@@ -4365,16 +4365,21 @@ void LLCullResult::pushDrawable(LLDrawable* drawable)
                 return;
             }
 
-            // Use the object's oriented bounds, converted to an exact
-            // agent-space AABB. A scale-derived sphere is safe but can hide
-            // nearby objects unnecessarily, while unrotated cached extents
-            // can expose corners that cross the parcel privacy boundary.
-            const LLBBox object_bounds = vobj->getBoundingBoxAgent().getAxisAligned();
-            const LLVector3 min_agent = object_bounds.getMinAgent();
-            const LLVector3 max_agent = object_bounds.getMaxAgent();
-            if (!inrealm->shouldRenderObjectBoundsAgent(min_agent, max_agent))
+            // HUDs inherit owner-avatar visibility but are viewer overlays,
+            // so do not apply ordinary parcel AABB clipping to their geometry.
+            if (!vobj->isHUDAttachment())
             {
-                return;
+                // Use the object's oriented bounds, converted to an exact
+                // agent-space AABB. A scale-derived sphere is safe but can hide
+                // nearby objects unnecessarily, while unrotated cached extents
+                // can expose corners that cross the parcel privacy boundary.
+                const LLBBox object_bounds = vobj->getBoundingBoxAgent().getAxisAligned();
+                const LLVector3 min_agent = object_bounds.getMinAgent();
+                const LLVector3 max_agent = object_bounds.getMaxAgent();
+                if (!inrealm->shouldRenderObjectBoundsAgent(min_agent, max_agent))
+                {
+                    return;
+                }
             }
         }
     }
