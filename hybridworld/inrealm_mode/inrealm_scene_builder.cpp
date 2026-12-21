@@ -436,6 +436,21 @@ void InRealmSceneBuilder::clearCloudModels() {
     if (selected_index_ >= static_cast<int>(items_.size())) {
         selected_index_ = items_.empty() ? -1 : static_cast<int>(items_.size()) - 1;
     }
+
+    // Cloud GLBs can still be waiting for GPU upload when a parcel changes or
+    // an asset transaction fails. Drop those pending CPU-side models as well.
+    auto& render_state = glbState();
+    for (auto it = render_state.pending_models.begin(); it != render_state.pending_models.end(); )
+    {
+        if (it->first.compare(0, 6, "cloud:") == 0)
+        {
+            it = render_state.pending_models.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
 }
 
 int InRealmSceneBuilder::addLocalGlb(const std::string& file_path, const std::array<float, 3>& world_pos, std::string& out_error) {
