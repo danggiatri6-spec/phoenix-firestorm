@@ -629,7 +629,7 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
     LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
     if (!status)
     {
-        controller_.onSceneAssetLoadFailed("Cloud region-scenes request failed (" + status.toString() + ")");
+        clearFailedParcelSceneState("Cloud region-scenes request failed (" + status.toString() + ")");
         return;
     }
 
@@ -642,7 +642,7 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
         boost::json::value parsed = boost::json::parse(raw_body);
         if (!parsed.is_object())
         {
-            controller_.onSceneAssetLoadFailed("Invalid region-scenes JSON: expected object");
+            clearFailedParcelSceneState("Invalid region-scenes JSON: expected object");
             return;
         }
         const auto& doc = parsed.as_object();
@@ -766,7 +766,7 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
                         assets_str,
                         load_err))
                 {
-                    controller_.onSceneAssetLoadFailed(load_err);
+                    clearFailedParcelSceneState(load_err);
                     return;
                 }
                 else
@@ -934,7 +934,7 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
     }
     catch (const std::exception& ex)
     {
-        controller_.onSceneAssetLoadFailed(std::string("Invalid region-scenes JSON: ") + ex.what());
+        clearFailedParcelSceneState(std::string("Invalid region-scenes JSON: ") + ex.what());
     }
 }
 
