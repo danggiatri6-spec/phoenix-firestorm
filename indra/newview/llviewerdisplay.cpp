@@ -1167,6 +1167,10 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
             gPipeline.renderDeferredLighting();
         }
 
+        // InRealm sky/water/weather/filter passes must not leak a disabled alpha mask
+        // into avatar/UI rendering or the next frame.
+        gGL.setColorMask(true, true);
+
         LLPipeline::sUnderWaterRender = false;
 
         {
