@@ -56,7 +56,7 @@ public:
     std::vector<int> siblingIndicesForSelected() const;
     bool isSelectedCopyable() const;
     bool isSelectedDeletable() const;
-    bool setCloudInstanceId(const std::string& local_item_id, const std::string& cloud_instance_id);
+    bool setCloudInstanceId(const std::string& local_item_id, const std::string& cloud_instance_id, bool can_modify = false);
     bool setCloudItemMetadata(const std::string& local_item_id, const std::string& owned_item_id, bool allow_copy, bool can_modify = true);
     bool updateItemTransformById(const std::string& local_item_id, const std::array<float, 3>& position, const std::array<float, 3>& rotation_deg, const std::array<float, 3>& scale);
     bool removeItemById(const std::string& local_item_id);
