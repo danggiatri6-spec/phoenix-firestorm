@@ -3,36 +3,78 @@
 
 #include "llcorehttputil.h"
 #include "llimagepng.h"
+#include "lluri.h"
 #include <boost/json.hpp>
 #include <openssl/evp.h>
 #include <algorithm>
+#include <cmath>
+#include <cctype>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 
 namespace hybridworld::inrealm {
 
 namespace {
 
-std::string computeSha256(const std::vector<uint8_t>& buf)
+constexpr size_t kMaxGrantBytes = 128u * 1024u * 1024u;
+constexpr size_t kMaxPngBytes = 16u * 1024u * 1024u;
+constexpr size_t kMaxWaterJsonBytes = 1024u * 1024u;
+constexpr uint32_t kMaxLayerDimension = 4096u;
+
+bool isValidGrantUrl(const std::string& value)
 {
-    unsigned char digest[EVP_MAX_MD_SIZE];
+    try
+    {
+        LLURI uri(value);
+        const std::string host = uri.hostName();
+        if (uri.scheme() != "https" || host.empty() ||
+            !uri.userName().empty() || !uri.password().empty() ||
+            !uri.query().empty() && uri.path().empty())
+        {
+            return false;
+        }
+        std::string lower_host = host;
+        std::transform(lower_host.begin(), lower_host.end(), lower_host.begin(),
+            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (lower_host == "localhost" || lower_host == "localhost.localdomain" ||
+            lower_host == "127.0.0.1" || lower_host == "::1" ||
+            lower_host == "0.0.0.0" || lower_host == "[::1]")
+        {
+            return false;
+        }
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
+bool computeSha256(const std::vector<uint8_t>& buf, std::string& out_hex)
+{
+    unsigned char digest[EVP_MAX_MD_SIZE] = {};
     unsigned int len = 0;
     EVP_MD_CTX* ctx = EVP_MD_CTX_new();
-    EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr);
-    if (!buf.empty())
-    {
-        EVP_DigestUpdate(ctx, buf.data(), buf.size());
-    }
-    EVP_DigestFinal_ex(ctx, digest, &len);
+    if (!ctx) return false;
+    const bool ok = EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) == 1 &&
+        (buf.empty() || EVP_DigestUpdate(ctx, buf.data(), buf.size()) == 1) &&
+        EVP_DigestFinal_ex(ctx, digest, &len) == 1;
     EVP_MD_CTX_free(ctx);
+    if (!ok || len != 32) return false;
 
     std::ostringstream oss;
     oss << std::hex << std::setfill('0');
-    for (unsigned int i = 0; i < len; ++i)
-    {
-        oss << std::setw(2) << static_cast<int>(digest[i]);
-    }
-    return oss.str();
+    for (unsigned int i = 0; i < len; ++i) oss << std::setw(2) << static_cast<unsigned int>(digest[i]);
+    out_hex = oss.str();
+    return true;
+}
+
+bool validSha256(const std::string& value)
+{
+    return value.size() == 64 && std::all_of(value.begin(), value.end(), [](unsigned char c) {
+        return std::isxdigit(c) != 0;
+    });
 }
 
 } // namespace
@@ -42,9 +84,10 @@ bool InRealmAssetLoader::downloadAndVerifyGrant(
     std::vector<uint8_t>& out_bytes,
     std::string& out_error)
 {
-    if (grant.url.empty() || grant.sha256.size() != 64)
+    out_bytes.clear();
+    if (!isValidGrantUrl(grant.url) || !validSha256(grant.sha256))
     {
-        out_error = "Invalid asset grant URL or SHA-256 metadata for " + grant.path;
+        out_error = "Asset grant must use a valid HTTPS URL and SHA-256 digest: " + grant.path;
         return false;
     }
 
@@ -68,13 +111,27 @@ bool InRealmAssetLoader::downloadAndVerifyGrant(
     }
 
     const LLSD::Binary& bin = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS_RAW].asBinary();
+    if (bin.empty() || bin.size() > kMaxGrantBytes)
+    {
+        out_error = "Asset grant response is empty or exceeds the 128 MiB limit: " + grant.path;
+        return false;
+    }
     out_bytes.assign(bin.begin(), bin.end());
 
-    const std::string actual_sha256 = computeSha256(out_bytes);
-    if (actual_sha256 != grant.sha256)
+    std::string actual_sha256;
+    if (!computeSha256(out_bytes, actual_sha256))
     {
         out_bytes.clear();
-        out_error = "SHA-256 mismatch for " + grant.path + ": expected " + grant.sha256 + ", got " + actual_sha256;
+        out_error = "Unable to calculate SHA-256 for asset grant: " + grant.path;
+        return false;
+    }
+    std::string expected_sha256 = grant.sha256;
+    std::transform(expected_sha256.begin(), expected_sha256.end(), expected_sha256.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (CRYPTO_memcmp(actual_sha256.data(), expected_sha256.data(), actual_sha256.size()) != 0)
+    {
+        out_bytes.clear();
+        out_error = "SHA-256 mismatch for " + grant.path;
         return false;
     }
     return true;
@@ -87,6 +144,18 @@ bool InRealmAssetLoader::decodeHeightmapPng(
     std::vector<float>& out_normalized_heights,
     std::string& out_error)
 {
+    if (png_bytes.empty() || png_bytes.size() > kMaxPngBytes ||
+        png_bytes.size() > static_cast<size_t>(std::numeric_limits<S32>::max()))
+    {
+        out_error = "Heightmap PNG is empty or exceeds the 16 MiB limit";
+        return false;
+    }
+    if (png_bytes.empty() || png_bytes.size() > kMaxPngBytes ||
+        png_bytes.size() > static_cast<size_t>(std::numeric_limits<S32>::max()))
+    {
+        out_error = "Splatmap PNG is empty or exceeds the 16 MiB limit";
+        return false;
+    }
     LLPointer<LLImagePNG> png = new LLImagePNG();
     const S32 png_size = static_cast<S32>(png_bytes.size());
     U8* png_buf = png->allocateData(png_size);
@@ -113,9 +182,10 @@ bool InRealmAssetLoader::decodeHeightmapPng(
     out_height = raw->getHeight();
     const int components = raw->getComponents();
     const U8* src = raw->getData();
-    if (out_width < 2 || out_height < 2 || !src)
+    if (out_width < 2 || out_height < 2 || out_width > kMaxLayerDimension ||
+        out_height > kMaxLayerDimension || components < 1 || !src)
     {
-        out_error = "Heightmap dimensions must be at least 2x2";
+        out_error = "Heightmap dimensions must be between 2x2 and 4096x4096";
         return false;
     }
 
@@ -156,7 +226,9 @@ bool InRealmAssetLoader::decodeSplatmapPng(
         return false;
     }
 
-    if (raw->getWidth() != expected_width || raw->getHeight() != expected_height || raw->getComponents() < 3)
+    if (expected_width < 2 || expected_height < 2 || expected_width > kMaxLayerDimension ||
+        expected_height > kMaxLayerDimension || raw->getWidth() != expected_width ||
+        raw->getHeight() != expected_height || raw->getComponents() < 3)
     {
         out_error = "Splatmap must have RGB/RGBA channels matching heightmap dimensions";
         return false;
@@ -195,6 +267,11 @@ bool InRealmAssetLoader::parseWaterJson(
 {
     try
     {
+        if (json_bytes.empty() || json_bytes.size() > kMaxWaterJsonBytes)
+        {
+            out_error = "water.json is empty or exceeds the 1 MiB limit";
+            return false;
+        }
         std::string text(reinterpret_cast<const char*>(json_bytes.data()), json_bytes.size());
         boost::json::value parsed = boost::json::parse(text);
         if (!parsed.is_object())
