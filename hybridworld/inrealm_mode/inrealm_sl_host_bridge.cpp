@@ -2263,9 +2263,19 @@ void InRealmSlHostBridge::copyParcelInstanceAsync(
                     finish_source_operation();
                     return;
                 }
+                const bool source_delete_pending =
+                    pending_transform_deletes_.find(request_key) != pending_transform_deletes_.end();
                 scene_builder_.setCloudInstanceId(
                     local_item_id, cloud_id, json_get_bool(instance->as_object(), "canModify", false));
                 if (builder_updated_callback_) builder_updated_callback_();
+                if (source_delete_pending)
+                {
+                    // The server completed the copy while the source was queued
+                    // for deletion. Do not leave an orphan clone behind.
+                    deleteParcelInstanceAsync(local_item_id, cloud_id);
+                    finish_source_operation();
+                    return;
+                }
             }
             catch (const std::exception& e)
             {
