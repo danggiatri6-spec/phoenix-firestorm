@@ -519,6 +519,9 @@ void InRealmSlHostBridge::shutdown()
 
 void InRealmSlHostBridge::onAgentParcelChanged()
 {
+    // Invalidate every in-flight request immediately, including transitions to
+    // an unresolved parcel or a parcel without cloud configuration.
+    const uint64_t request_generation = ++parcel_request_generation_;
     LLViewerRegion* region = gAgent.getRegion();
     LLParcel* parcel = LLViewerParcelMgr::getInstance()->getAgentParcel();
     if (!region || !parcel)
@@ -550,8 +553,9 @@ void InRealmSlHostBridge::onAgentParcelChanged()
     const std::string region_corner = corner_ss.str();
     LLCoros::instance().launch(
         "InRealmRegionScenesCoro",
-        [this, region_name, region_corner, parcel_uuid, parcel_local_id]() {
-            this->fetchAndApplyParcelLayersAsync(region_name, region_corner, parcel_uuid, parcel_local_id);
+        [this, region_name, region_corner, parcel_uuid, parcel_local_id, request_generation]() {
+            this->fetchAndApplyParcelLayersAsync(
+                region_name, region_corner, parcel_uuid, parcel_local_id, request_generation);
         }
     );
 }
@@ -560,9 +564,9 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
     const std::string& region_name,
     const std::string& region_corner,
     const std::string& parcel_uuid,
-    int32_t parcel_local_id)
+    int32_t parcel_local_id,
+    uint64_t req_gen)
 {
-    const uint64_t req_gen = ++parcel_request_generation_;
     std::string api_base = cloud_api_base_;
     while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
     const bool use_gateway_auth = !gateway_token_.empty();
