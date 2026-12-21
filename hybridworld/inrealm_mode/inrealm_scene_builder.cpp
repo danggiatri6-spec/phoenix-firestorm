@@ -647,6 +647,157 @@ bool InRealmSceneBuilder::validateCloudModelBytes(
             }
         }
     }
+    // Validate every graph reference before the renderer dereferences it.
+    for (const auto& texture : model.textures)
+    {
+        if (texture.source < 0 || texture.source >= static_cast<int>(model.images.size()))
+        {
+            out_error = "GLB texture references an invalid image";
+            return false;
+        }
+        if (texture.sampler >= static_cast<int>(model.samplers.size()) || texture.sampler < -1)
+        {
+            out_error = "GLB texture references an invalid sampler";
+            return false;
+        }
+    }
+    for (const auto& material : model.materials)
+    {
+        const int texture_index = material.pbrMetallicRoughness.baseColorTexture.index;
+        if (texture_index < -1 || texture_index >= static_cast<int>(model.textures.size()))
+        {
+            out_error = "GLB material references an invalid base-color texture";
+            return false;
+        }
+        for (double component : material.pbrMetallicRoughness.baseColorFactor)
+        {
+            if (!std::isfinite(component) || component < 0.0 || component > 1.0)
+            {
+                out_error = "GLB material contains an invalid base-color factor";
+                return false;
+            }
+        }
+    }
+    for (const auto& mesh : model.meshes)
+    {
+        for (const auto& primitive : mesh.primitives)
+        {
+            if (primitive.material < -1 || primitive.material >= static_cast<int>(model.materials.size()))
+            {
+                out_error = "GLB primitive references an invalid material";
+                return false;
+            }
+            for (const auto& attribute : primitive.attributes)
+            {
+                if (attribute.second < 0 || attribute.second >= static_cast<int>(model.accessors.size()))
+                {
+                    out_error = "GLB primitive references an invalid vertex accessor";
+                    return false;
+                }
+            }
+            const auto position_it = primitive.attributes.find("POSITION");
+            if (position_it == primitive.attributes.end()) continue;
+            const auto& accessor = model.accessors[position_it->second];
+            const auto& view = model.bufferViews[accessor.bufferView];
+            const auto& buffer = model.buffers[view.buffer].data;
+            const size_t stride = static_cast<size_t>(accessor.ByteStride(view));
+            const uint8_t* data = buffer.data() + view.byteOffset + accessor.byteOffset;
+            for (size_t vertex = 0; vertex < accessor.count; ++vertex)
+            {
+                float xyz[3];
+                std::memcpy(xyz, data + vertex * stride, sizeof(xyz));
+                for (float value : xyz)
+                {
+                    if (!std::isfinite(value) || std::fabs(value) > 1000000.0f)
+                    {
+                        out_error = "GLB POSITION contains a non-finite or out-of-range coordinate";
+                        return false;
+                    }
+                }
+            }
+            if (primitive.indices >= 0)
+            {
+                const auto& indices = model.accessors[primitive.indices];
+                const auto& index_view = model.bufferViews[indices.bufferView];
+                const auto& index_buffer = model.buffers[index_view.buffer].data;
+                const size_t index_stride = static_cast<size_t>(indices.ByteStride(index_view));
+                const uint8_t* index_data = index_buffer.data() + index_view.byteOffset + indices.byteOffset;
+                for (size_t index = 0; index < indices.count; ++index)
+                {
+                    uint32_t value = 0;
+                    const uint8_t* element = index_data + index * index_stride;
+                    if (indices.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT)
+                        std::memcpy(&value, element, sizeof(uint32_t));
+                    else if (indices.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT)
+                    {
+                        uint16_t small = 0;
+                        std::memcpy(&small, element, sizeof(small));
+                        value = small;
+                    }
+                    else value = *element;
+                    if (value >= accessor.count)
+                    {
+                        out_error = "GLB index references a vertex outside its POSITION accessor";
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    for (const auto& node : model.nodes)
+    {
+        if (node.mesh < -1 || node.mesh >= static_cast<int>(model.meshes.size()) ||
+            (!node.matrix.empty() && (node.matrix.size() != 16 || !node.translation.empty() ||
+                !node.rotation.empty() || !node.scale.empty())) ||
+            (!node.translation.empty() && node.translation.size() != 3) ||
+            (!node.rotation.empty() && node.rotation.size() != 4) ||
+            (!node.scale.empty() && node.scale.size() != 3))
+        {
+            out_error = "GLB node contains an invalid mesh reference or transform shape";
+            return false;
+        }
+        auto finite_bounded = [](double value) {
+            return std::isfinite(value) && std::fabs(value) <= 1000000.0;
+        };
+        for (double value : node.matrix) if (!finite_bounded(value))
+        {
+            out_error = "GLB node matrix contains a non-finite or out-of-range value";
+            return false;
+        }
+        for (double value : node.translation) if (!finite_bounded(value))
+        {
+            out_error = "GLB node translation contains a non-finite or out-of-range value";
+            return false;
+        }
+        for (double value : node.rotation) if (!finite_bounded(value))
+        {
+            out_error = "GLB node rotation contains a non-finite or out-of-range value";
+            return false;
+        }
+        for (double value : node.scale) if (!finite_bounded(value) || std::fabs(value) < 1e-8)
+        {
+            out_error = "GLB node scale contains an invalid value";
+            return false;
+        }
+        for (int child : node.children) if (child < 0 || child >= static_cast<int>(model.nodes.size()))
+        {
+            out_error = "GLB node references an invalid child";
+            return false;
+        }
+    }
+    for (const auto& scene : model.scenes)
+    {
+        for (int root : scene.nodes) if (root < 0 || root >= static_cast<int>(model.nodes.size()))
+        {
+            out_error = "GLB scene references an invalid root node";
+            return false;
+        }
+    }
+    if (model.defaultScene < -1 || model.defaultScene >= static_cast<int>(model.scenes.size()))
+    {
+        out_error = "GLB default scene index is invalid";
+        return false;
+    }
     return true;
 }
 
