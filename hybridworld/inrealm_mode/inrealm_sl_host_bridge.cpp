@@ -2211,13 +2211,26 @@ void InRealmSlHostBridge::copyParcelInstanceAsync(
 void InRealmSlHostBridge::updateParcelInstanceAsync(const SceneBuilderItem& item)
 {
     if (active_parcel_uuid_.empty() || item.cloud_instance_id.empty() || !item.can_modify) return;
+
+    const std::string instance_id = item.cloud_instance_id;
+    // A drag/slider may produce many updates before the previous HTTP request
+    // completes. Keep only the newest transform and send it after the in-flight
+    // request finishes, so writes for one instance cannot overtake each other.
+    if (transform_requests_in_flight_.find(instance_id) != transform_requests_in_flight_.end())
+    {
+        pending_transform_updates_[instance_id] = item;
+        return;
+    }
+
     const auto identity_headers = buildSlIdentityHeaders();
     if (identity_headers.empty()) return;
     std::string api_base = cloud_api_base_;
     while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
     const std::string parcel_uuid = active_parcel_uuid_;
+    transform_requests_in_flight_.insert(instance_id);
+
     LLCoros::instance().launch("InRealmUpdateParcelInstanceCoro",
-        [this, api_base, parcel_uuid, item, identity_headers]() {
+        [this, api_base, parcel_uuid, item, identity_headers, instance_id]() {
             auto options = std::make_shared<LLCore::HttpOptions>();
             options->setFollowRedirects(false);
             auto headers = std::make_shared<LLCore::HttpHeaders>();
@@ -2236,15 +2249,36 @@ void InRealmSlHostBridge::updateParcelInstanceAsync(const SceneBuilderItem& item
                 "InRealmUpdateParcelInstance", LLCore::HttpRequest::DEFAULT_POLICY_ID);
             LLSD result = adapter->postRawAndSuspend(
                 request,
-                api_base + "/api/v1/inrealm/parcels/" + parcel_uuid + "/instances/" + item.cloud_instance_id + "/transform",
+                api_base + "/api/v1/inrealm/parcels/" + parcel_uuid + "/instances/" + instance_id + "/transform",
                 body, options, headers);
             LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
             LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
+
+            if (active_parcel_uuid_ != parcel_uuid)
+            {
+                pending_transform_updates_.erase(instance_id);
+                transform_requests_in_flight_.erase(instance_id);
+                return;
+            }
             if (!status)
             {
-                LL_WARNS("InRealm") << "Persisting parcel transform failed for " << item.cloud_instance_id
+                LL_WARNS("InRealm") << "Persisting parcel transform failed for " << instance_id
                                     << ": " << status.toString() << LL_ENDL;
             }
+
+            auto pending = pending_transform_updates_.find(instance_id);
+            if (pending == pending_transform_updates_.end())
+            {
+                transform_requests_in_flight_.erase(instance_id);
+                return;
+            }
+
+            SceneBuilderItem latest_item = std::move(pending->second);
+            pending_transform_updates_.erase(pending);
+            transform_requests_in_flight_.erase(instance_id);
+            // Re-enter through the public method so permissions, parcel state,
+            // identity headers, and the next serialization slot are revalidated.
+            updateParcelInstanceAsync(latest_item);
         });
 }
 
