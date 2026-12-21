@@ -64,7 +64,8 @@ private:
         const std::string& region_name,
         const std::string& region_corner,
         const std::string& parcel_uuid,
-        int32_t parcel_local_id
+        int32_t parcel_local_id,
+        uint64_t request_generation
     );
 
     void applyAnchorChatCommandAsync(
