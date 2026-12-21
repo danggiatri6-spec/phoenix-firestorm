@@ -541,6 +541,12 @@ void InRealmSlHostBridge::onAgentParcelChanged()
     LLParcel* parcel = LLViewerParcelMgr::getInstance()->getAgentParcel();
     if (!region || !parcel)
     {
+        scene_builder_.clearCloudModels();
+        {
+            std::lock_guard<std::mutex> lock(floorState().mtx);
+            floorState().layers.clear();
+        }
+        setInRealmGroundBiome(0);
         controller_.onParcelChanged("", -1, false, "");
         return;
     }
@@ -571,6 +577,12 @@ void InRealmSlHostBridge::onAgentParcelChanged()
 
     if (cloud_api_base_.empty())
     {
+        scene_builder_.clearCloudModels();
+        {
+            std::lock_guard<std::mutex> lock(floorState().mtx);
+            floorState().layers.clear();
+        }
+        setInRealmGroundBiome(0);
         controller_.onParcelChanged(parcel_uuid, parcel_local_id, false, "");
         LL_INFOS("InRealm") << "Skipping InRealm scene fetch on parcel " << parcel_local_id
                             << " (" << region_name << "): InRealmCloudApiBase is empty."
