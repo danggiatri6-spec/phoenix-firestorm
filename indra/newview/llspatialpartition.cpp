@@ -4365,15 +4365,13 @@ void LLCullResult::pushDrawable(LLDrawable* drawable)
                 return;
             }
 
-            // Build a rotation-safe conservative AABB in agent space.
-            // The viewer's cached spatial extents use unrotated object scale;
-            // a bounding sphere derived from that scale also covers rotated
-            // corners, preventing a thin sliver from crossing the privacy edge.
-            const LLVector3 center_agent = drawable->getPositionAgent();
-            const F32 bound_radius = drawable->getScale().magVec();
-            const LLVector3 bound_size(bound_radius, bound_radius, bound_radius);
-            const LLVector3 min_agent = center_agent - bound_size;
-            const LLVector3 max_agent = center_agent + bound_size;
+            // Use the object's oriented bounds, converted to an exact
+            // agent-space AABB. A scale-derived sphere is safe but can hide
+            // nearby objects unnecessarily, while unrotated cached extents
+            // can expose corners that cross the parcel privacy boundary.
+            const LLBBox object_bounds = vobj->getBoundingBoxAgent().getAxisAligned();
+            const LLVector3 min_agent = object_bounds.getMinAgent();
+            const LLVector3 max_agent = object_bounds.getMaxAgent();
             if (!inrealm->shouldRenderObjectBoundsAgent(min_agent, max_agent))
             {
                 return;
