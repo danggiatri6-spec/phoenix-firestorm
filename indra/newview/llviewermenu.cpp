@@ -13390,13 +13390,14 @@ void initialize_menus()
         });
 
     LLUICtrl::CommitCallbackRegistry::currentRegistrar().add("InRealmBuilder.Select",
-        [](LLUICtrl* ctrl, const LLSD&) {
+        [refresh_builder_ui](LLUICtrl* ctrl, const LLSD&) {
             if (auto* list = dynamic_cast<LLScrollListCtrl*>(ctrl))
             {
-                int idx = list->getFirstSelectedIndex();
+                const int idx = list->getFirstSelectedIndex();
                 if (idx >= 0)
                 {
                     hybridworld::inrealm::InRealmSlHostBridge::getInstance()->sceneBuilder().selectIndex(idx);
+                    refresh_builder_ui("");
                 }
             }
         });
