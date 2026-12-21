@@ -64,6 +64,7 @@ struct GlbRenderState {
     std::unordered_map<std::string, GlbModelGpu> gpu_models;
     // GPU resources are deleted only from renderAll(), where a GL context is current.
     std::vector<GlbModelGpu> retired_gpu_models;
+    std::unordered_set<std::string> retired_model_keys;
 };
 
 GlbRenderState& glbState() {
@@ -261,7 +262,8 @@ void uploadPendingModelToGpu(const std::string& key, const tinygltf::Model& mode
     auto& st = glbState();
     {
         std::lock_guard<std::mutex> cache_lock(st.model_mtx);
-        if (st.gpu_models.find(key) != st.gpu_models.end()) return;
+        if (st.gpu_models.find(key) != st.gpu_models.end() ||
+            st.retired_model_keys.find(key) != st.retired_model_keys.end()) return;
     }
     GlbModelGpu gpu;
     gpu.bbox_min[0] = gpu.bbox_min[1] = gpu.bbox_min[2] = 1e9f;
@@ -465,6 +467,12 @@ void uploadPendingModelToGpu(const std::string& key, const tinygltf::Model& mode
     }
     {
         std::lock_guard<std::mutex> lock(st.model_mtx);
+        if (st.retired_model_keys.find(key) != st.retired_model_keys.end()) {
+            // This upload was in flight when the parcel was cleared. We are on
+            // the render thread, so its temporary GL objects can be released now.
+            destroyGpuModel(gpu);
+            return;
+        }
         if (st.gpu_models.find(key) == st.gpu_models.end())
             st.gpu_models.emplace(key, std::move(gpu));
     }
@@ -690,6 +698,7 @@ bool InRealmSceneBuilder::loadCloudModel(
             return false;
         }
         std::lock_guard<std::mutex> cache_lock(st.model_mtx);
+        st.retired_model_keys.erase(key);
         if (st.gpu_models.find(key) == st.gpu_models.end()
             && st.pending_models.find(key) == st.pending_models.end())
         {
@@ -745,6 +754,7 @@ void InRealmSceneBuilder::clearCloudModels() {
     auto& st = glbState();
     std::lock_guard<std::mutex> cache_lock(st.model_mtx);
     for (const auto& key : cloud_keys) {
+        st.retired_model_keys.insert(key);
         st.pending_models.erase(key);
         auto gpu_it = st.gpu_models.find(key);
         if (gpu_it != st.gpu_models.end()) {
