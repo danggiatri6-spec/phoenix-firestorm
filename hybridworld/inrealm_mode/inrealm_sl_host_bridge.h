@@ -140,6 +140,7 @@ private:
     // Serialize transform writes per cloud instance and coalesce rapid UI updates.
     std::unordered_set<std::string> transform_requests_in_flight_;
     std::unordered_map<std::string, SceneBuilderItem> pending_transform_updates_;
+    std::unordered_map<std::string, std::string> pending_transform_deletes_;
 
     InRealmModeController controller_;
     InRealmSceneBuilder scene_builder_;
