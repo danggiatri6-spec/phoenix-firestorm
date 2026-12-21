@@ -519,6 +519,19 @@ void InRealmSlHostBridge::shutdown()
     controller_.waterRenderer().clearAll();
 }
 
+void InRealmSlHostBridge::clearFailedParcelSceneState(const std::string& reason)
+{
+    // A failed multi-asset load must not leave cloud models or vertical/audio
+    // floor metadata from a partially applied scene.
+    scene_builder_.clearCloudModels();
+    {
+        std::lock_guard<std::mutex> lock(floorState().mtx);
+        floorState().layers.clear();
+    }
+    setInRealmGroundBiome(0);
+    controller_.onSceneAssetLoadFailed(reason);
+}
+
 void InRealmSlHostBridge::onAgentParcelChanged()
 {
     // Invalidate every in-flight request immediately, including transitions to
@@ -547,6 +560,12 @@ void InRealmSlHostBridge::onAgentParcelChanged()
     if (active_cfg.active_parcel_uuid != parcel_uuid ||
         active_cfg.active_parcel_local_id != parcel_local_id)
     {
+        scene_builder_.clearCloudModels();
+        {
+            std::lock_guard<std::mutex> lock(floorState().mtx);
+            floorState().layers.clear();
+        }
+        setInRealmGroundBiome(0);
         controller_.onParcelChanged(parcel_uuid, parcel_local_id, false, "");
     }
 
@@ -628,6 +647,10 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
         }
         const auto& doc = parsed.as_object();
         const auto* layers_val = doc.if_contains("layers");
+
+        // Remove cloud models from the previous response even when this
+        // parcel has no content.models array.
+        scene_builder_.clearCloudModels();
 
         bool found_matching_parcel = false;
         std::string matched_title;
