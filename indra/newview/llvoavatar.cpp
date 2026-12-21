@@ -6026,8 +6026,7 @@ void LLVOAvatar::updateVisibility()
     {
         visible = false;
     }
-    else
-    if (mIsDummy)
+    else if (mIsDummy)
     {
         visible = false;
     }
