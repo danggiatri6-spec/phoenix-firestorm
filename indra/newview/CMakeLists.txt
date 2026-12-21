@@ -960,6 +960,9 @@ set(VIEWER_BINARY_NAME "firestorm-bin" CACHE STRING
 
 set(viewer_HEADER_FILES
     CMakeLists.txt
+    inrealm/llinrealmsessionowner.h
+    inrealm/llinrealmstate.h
+    inrealm/llinrealmvisibility.h
     ViewerInstall.cmake
 
 # <Add FS includes below this line>
