@@ -1156,7 +1156,7 @@ bool InRealmSlHostBridge::shouldRenderObject(const LLViewerObject* obj) const
         return true;
     }
 
-    // Vertical band culling: hide objects >80m above or >50m below active scene anchor_z
+    // Vertical point culling uses the active layer's configured visual band.
     if (!is_hud_or_attachment && !isRegionZWithinVerticalBand(obj->getPositionRegion().mV[VZ]))
     {
         return false;
@@ -1226,7 +1226,7 @@ bool InRealmSlHostBridge::shouldRenderAvatar(const LLVOAvatar* avatar) const
         return true;
     }
 
-    // Vertical band culling: hide avatars >80m above or >50m below active scene anchor_z
+    // Vertical point culling uses the active layer's configured visual band.
     if (LLViewerRegion* region = gAgent.getRegion())
     {
         const float av_z_region = region->getPosRegionFromGlobal(avatar->getPositionGlobal()).mV[VZ];
