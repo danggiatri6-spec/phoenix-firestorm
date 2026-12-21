@@ -61,6 +61,8 @@ public:
     bool encroachesOwned(const std::vector<LLBBox>& boxes) const;
     bool encroachesOnUnowned(const std::vector<LLBBox>& boxes) const;
     bool encroachesOnNearbyParcel(const std::vector<LLBBox>& boxes) const;
+    // Region-local AABB query used by InRealm privacy filtering.
+    bool crossesParcelBoundaryRegion(const LLVector3& min_region, const LLVector3& max_region) const;
 
     bool            isSoundLocal(const LLVector3& pos) const;
 
