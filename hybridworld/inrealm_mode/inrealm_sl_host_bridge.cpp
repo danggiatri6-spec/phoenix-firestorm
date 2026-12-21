@@ -771,6 +771,13 @@ void InRealmSlHostBridge::initialize(
     cloud_api_base_ = cloud_api_base;
     gateway_token_ = gateway_token;
     self_avatar_id_ = self_avatar_id;
+    if (!initialized_)
+    {
+        parcel_changed_conn_ = gAgent.addParcelChangedCallback(
+            [this]() { this->onAgentParcelChanged(); }
+        );
+        initialized_ = true;
+    }
     active_parcel_uuid_.clear();
     sl_username_.clear();
     viewer_secret_ = gSavedSettings.getString("InRealmViewerSecret");
@@ -801,14 +808,6 @@ void InRealmSlHostBridge::initialize(
     LL_INFOS("InRealm") << "InRealmSlHostBridge::initialize api=" << cloud_api_base_
                         << " token_set=" << (!gateway_token_.empty())
                         << " self=" << self_avatar_id_ << LL_ENDL;
-
-    if (!initialized_)
-    {
-        parcel_changed_conn_ = gAgent.addParcelChangedCallback(
-            [this]() { this->onAgentParcelChanged(); }
-        );
-        initialized_ = true;
-    }
 
     onAgentParcelChanged();
 }
