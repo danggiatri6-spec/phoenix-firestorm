@@ -991,8 +991,9 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
         {
             return;
         }
-        controller_.terrainRenderer().clearAll();
-        controller_.waterRenderer().clearAll();
+        // Keep the currently rendered scene alive while replacement assets are
+        // downloaded and validated. A failed or stale response must not blank the
+        // visitor's current terrain/water before a replacement is ready.
 
         if (layers_val && layers_val->is_array())
         {
@@ -1396,8 +1397,11 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
             terrain.normalized_heights = {0.2f, 0.2f, 0.2f, 0.2f};
         }
         if (!request_is_current()) return false;
-        controller_.terrainRenderer().upsertLayer(terrain);
 
+        // Stage water data before mutating either renderer. If download or parsing
+        // fails, the current scene remains intact.
+        bool has_staged_water = false;
+        WaterLayerSpec staged_water;
         if (const auto* w_val = manifest.if_contains("water"); w_val && w_val->is_string())
         {
             const std::string water_path(w_val->as_string().c_str(), w_val->as_string().size());
@@ -1416,19 +1420,30 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
                     return false;
                 }
                 if (!request_is_current()) return false;
-                controller_.waterRenderer().upsertWaterLayer(water);
+                staged_water = std::move(water);
+                has_staged_water = true;
             }
         }
 
-        // Load GLB models from formatVersion 1 manifests (content.models)
-        scene_builder_.setAnchorPosition(anchor_pos);
+        struct StagedCloudModel
+        {
+            std::string id;
+            std::string name;
+            std::string asset;
+            std::vector<uint8_t> bytes;
+            std::array<float, 3> position{0.0f, 0.0f, 0.0f};
+            std::array<float, 4> rotation{0.0f, 0.0f, 0.0f, 1.0f};
+            std::array<float, 3> scale{1.0f, 1.0f, 1.0f};
+        };
+        std::vector<StagedCloudModel> staged_models;
+
+        // Download and verify every GLB before clearing/replacing the live model set.
         if (const auto* content_val = manifest.if_contains("content"); content_val && content_val->is_object())
         {
             const auto& content_obj = content_val->as_object();
             if (const auto* models_val = content_obj.if_contains("models"); models_val && models_val->is_array())
             {
-                if (!request_is_current()) return false;
-                scene_builder_.clearCloudModels();
+                staged_models.reserve(models_val->as_array().size());
                 for (const auto& m_val : models_val->as_array())
                 {
                     if (!m_val.is_object()) continue;
@@ -1439,8 +1454,11 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
                     auto it = grants_by_path.find(m_asset);
                     if (it == grants_by_path.end()) continue;
 
-                    std::vector<uint8_t> glb_bytes;
-                    if (!InRealmAssetLoader::downloadAndVerifyGrant(it->second, glb_bytes, out_error))
+                    StagedCloudModel staged;
+                    staged.id = m_id;
+                    staged.name = m_name;
+                    staged.asset = m_asset;
+                    if (!InRealmAssetLoader::downloadAndVerifyGrant(it->second, staged.bytes, out_error))
                     {
                         return false;
                     }
@@ -1463,11 +1481,40 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
                         const auto& arr = sa->as_array();
                         scl = {json_to_float(arr[0], 1.0f), json_to_float(arr[1], 1.0f), json_to_float(arr[2], 1.0f)};
                     }
-                    if (!request_is_current()) return false;
-                    if (!scene_builder_.loadCloudModel(m_id, m_name, m_asset, glb_bytes, pos, quat, scl, out_error))
-                    {
-                        return false;
-                    }
+                    staged.position = pos;
+                    staged.rotation = quat;
+                    staged.scale = scl;
+                    staged_models.push_back(std::move(staged));
+                }
+            }
+        }
+
+        if (!request_is_current()) return false;
+
+        // Commit only after heightmap, splatmap, water JSON, and all GLB downloads
+        // have passed verification/decoding. This prevents network/parse failures
+        // from leaving a half-applied layer in the live renderers.
+        controller_.terrainRenderer().upsertLayer(terrain);
+        if (has_staged_water)
+        {
+            controller_.waterRenderer().upsertWaterLayer(staged_water);
+        }
+
+        if (!staged_models.empty() ||
+            (manifest.if_contains("content") && manifest.at("content").is_object() &&
+             manifest.at("content").as_object().if_contains("models") &&
+             manifest.at("content").as_object().at("models").is_array()))
+        {
+            scene_builder_.setAnchorPosition(anchor_pos);
+            scene_builder_.clearCloudModels();
+            for (const StagedCloudModel& model : staged_models)
+            {
+                if (!request_is_current()) return false;
+                if (!scene_builder_.loadCloudModel(
+                        model.id, model.name, model.asset, model.bytes,
+                        model.position, model.rotation, model.scale, out_error))
+                {
+                    return false;
                 }
             }
         }
