@@ -1320,6 +1320,8 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
     {
         return false;
     }
+    const std::string trusted_api_base = cloud_api_base_;
+    const std::string additional_asset_hosts = gSavedSettings.getString("InRealmAssetAllowedHosts");
     try
     {
         boost::json::value manifest_val = boost::json::parse(manifest_json);
@@ -1373,7 +1375,7 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
             if (hm_it != grants_by_path.end())
             {
                 std::vector<uint8_t> hm_bytes;
-                if (!InRealmAssetLoader::downloadAndVerifyGrant(hm_it->second, hm_bytes, out_error))
+                if (!InRealmAssetLoader::downloadAndVerifyGrant(hm_it->second, trusted_api_base, additional_asset_hosts, hm_bytes, out_error))
                 {
                     return false;
                 }
@@ -1392,7 +1394,7 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
                 if (sm_it != grants_by_path.end())
                 {
                     std::vector<uint8_t> sm_bytes;
-                    if (!InRealmAssetLoader::downloadAndVerifyGrant(sm_it->second, sm_bytes, out_error))
+                    if (!InRealmAssetLoader::downloadAndVerifyGrant(sm_it->second, trusted_api_base, additional_asset_hosts, sm_bytes, out_error))
                     {
                         return false;
                     }
@@ -1425,7 +1427,7 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
             if (w_it != grants_by_path.end())
             {
                 std::vector<uint8_t> w_bytes;
-                if (!InRealmAssetLoader::downloadAndVerifyGrant(w_it->second, w_bytes, out_error))
+                if (!InRealmAssetLoader::downloadAndVerifyGrant(w_it->second, trusted_api_base, additional_asset_hosts, w_bytes, out_error))
                 {
                     return false;
                 }
@@ -1478,7 +1480,7 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
                     staged.id = m_id;
                     staged.name = m_name;
                     staged.asset = m_asset;
-                    if (!InRealmAssetLoader::downloadAndVerifyGrant(it->second, staged.bytes, out_error))
+                    if (!InRealmAssetLoader::downloadAndVerifyGrant(it->second, trusted_api_base, additional_asset_hosts, staged.bytes, out_error))
                     {
                         return false;
                     }
