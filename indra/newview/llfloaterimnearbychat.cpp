@@ -25,6 +25,7 @@
  */
 
 #include "llviewerprecompiledheaders.h"
+#include "inrealm_sl_host_bridge.h"
 
 #if 0
 
@@ -978,6 +979,12 @@ LLWString LLFloaterIMNearbyChat::stripChannelNumber(const LLWString &mesg, S32* 
 void send_chat_from_viewer(std::string utf8_out_text, EChatType type, S32 channel)
 // [/RLVa:KB]
 {
+    if (channel >= 0 && type != CHAT_TYPE_START && type != CHAT_TYPE_STOP &&
+        hybridworld::inrealm::InRealmSlHostBridge::getInstance()->handleChatCommand(utf8_out_text, channel))
+    {
+        return;
+    }
+
 // [RLVa:KB] - Checked: 2010-02-27 (RLVa-1.2.0b) | Modified: RLVa-1.2.0a
     // Only process chat messages (ie not CHAT_TYPE_START, CHAT_TYPE_STOP, etc)
     if ( (RlvActions::isRlvEnabled()) && ( (CHAT_TYPE_WHISPER == type) || (CHAT_TYPE_NORMAL == type) || (CHAT_TYPE_SHOUT == type) ) )
