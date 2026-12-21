@@ -1107,6 +1107,12 @@
              function="InRealmBuilder.Toggle" />
         </menu_item_call>
         <menu_item_call
+         label="InRealm Inventory..."
+         name="InRealm Inventory">
+            <menu_item_call.on_click
+             function="InRealm.Inventory.Toggle" />
+        </menu_item_call>
+        <menu_item_call
              label="Events"
              name="Events"
              shortcut="control|E">
