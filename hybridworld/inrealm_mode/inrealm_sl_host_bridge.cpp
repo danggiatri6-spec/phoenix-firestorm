@@ -625,7 +625,10 @@ void InRealmSlHostBridge::fetchParcelInstancesAsync(const std::string& parcel_uu
         return;
     }
 
-    LLCoros::instance().launch("InRealmParcelInstancesCoro", [this, api_base, parcel_uuid, identity_headers]() {
+    // Each refresh gets its own generation so an older request for the same parcel
+    // cannot overwrite a newer inventory/rez refresh when responses arrive out of order.
+    const uint64_t request_generation = ++parcel_instances_request_generation_;
+    LLCoros::instance().launch("InRealmParcelInstancesCoro", [this, api_base, parcel_uuid, identity_headers, request_generation]() {
         auto options = std::make_shared<LLCore::HttpOptions>();
         options->setFollowRedirects(false);
         auto headers = std::make_shared<LLCore::HttpHeaders>();
@@ -652,7 +655,8 @@ void InRealmSlHostBridge::fetchParcelInstancesAsync(const std::string& parcel_uu
             if (!parsed.is_object()) return;
             const auto* instances = parsed.as_object().if_contains("instances");
             if (!instances || !instances->is_array()) return;
-            if (active_parcel_uuid_ != parcel_uuid) return;
+            if (active_parcel_uuid_ != parcel_uuid ||
+                request_generation != parcel_instances_request_generation_) return;
 
             scene_builder_.clearCloudModels();
             std::unordered_map<std::string, std::vector<uint8_t>> asset_cache;
@@ -664,7 +668,7 @@ void InRealmSlHostBridge::fetchParcelInstancesAsync(const std::string& parcel_uu
                 const std::string asset_id = json_get_string(object, "assetId");
                 const std::string asset_url = json_get_string(object, "assetUrl");
                 const std::string name = json_get_string(object, "name", instance_id);
-                if (active_parcel_uuid_ != parcel_uuid) return;
+                if (active_parcel_uuid_ != parcel_uuid || request_generation != parcel_instances_request_generation_) return;
                 if (instance_id.empty() || asset_id.empty() || asset_url.empty()) continue;
 
                 auto cached = asset_cache.find(asset_id);
@@ -720,6 +724,8 @@ void InRealmSlHostBridge::fetchParcelInstancesAsync(const std::string& parcel_uu
                         json_get_bool(object, "canModify", true));
                 }
             }
+            if (active_parcel_uuid_ != parcel_uuid ||
+                request_generation != parcel_instances_request_generation_) return;
             if (builder_updated_callback_) builder_updated_callback_();
             LL_INFOS("InRealm") << "Loaded " << instances->as_array().size()
                                 << " persisted parcel instance(s)" << LL_ENDL;
@@ -780,6 +786,7 @@ void InRealmSlHostBridge::initialize(
 void InRealmSlHostBridge::shutdown()
 {
     ++parcel_request_generation_;
+    ++parcel_instances_request_generation_;
     if (avatar_name_conn_.connected()) avatar_name_conn_.disconnect();
     if (parcel_changed_conn_.connected())
     {
