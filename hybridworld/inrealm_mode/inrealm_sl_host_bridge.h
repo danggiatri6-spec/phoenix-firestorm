@@ -1,0 +1,103 @@
+#pragma once
+
+#include "inrealm_asset_loader.h"
+#include "inrealm_mode_controller.h"
+#include "inrealm_scene_builder.h"
+#include "llsingleton.h"
+#include "lluuid.h"
+#include "v3math.h"
+#include <boost/signals2/connection.hpp>
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+
+class LLViewerObject;
+class LLVOAvatar;
+class LLParcel;
+
+namespace hybridworld::inrealm {
+
+class InRealmSlHostBridge : public LLSingleton<InRealmSlHostBridge>
+{
+    LLSINGLETON(InRealmSlHostBridge);
+    ~InRealmSlHostBridge() override = default;
+
+public:
+    void initialize(
+        const std::string& cloud_api_base,
+        const std::string& gateway_token,
+        const LLUUID& self_avatar_id
+    );
+    void shutdown();
+
+    void onAgentParcelChanged();
+
+    bool shouldRenderObject(const LLViewerObject* obj) const;
+    bool shouldRenderObjectBoundsAgent(const LLVector3& min_agent, const LLVector3& max_agent) const;
+    bool shouldRenderAvatar(const LLVOAvatar* avatar) const;
+    bool shouldRenderSlNativeWater() const;
+    bool shouldRenderSlNativeTerrain() const;
+    bool shouldRenderSlNativeSky() const;
+
+    void renderSkyPass(double elapsed_seconds, const LLVector3& camera_pos_agent);
+    void renderWorldPass(double elapsed_seconds, const LLVector3& camera_pos_agent);
+    void renderPostAlphaPass(double elapsed_seconds, const LLVector3& camera_pos_agent);
+
+    void exitToStandardSlManually();
+    void enableInRealmModeManually();
+    void toggleModeManually();
+
+    // Intercepts local chat commands (/inrealm up|down|z ... or /88 up|down|z ...)
+    // and forwards them directly to POST /api/v1/sl/anchor-command without
+    // broadcasting to SL public chat. Returns true if consumed.
+    bool handleChatCommand(const std::string& utf8_text, int32_t channel);
+
+    InRealmModeController& controller() { return controller_; }
+    const InRealmModeController& controller() const { return controller_; }
+
+    InRealmSceneBuilder& sceneBuilder() { return scene_builder_; }
+    const InRealmSceneBuilder& sceneBuilder() const { return scene_builder_; }
+    const std::string& cloudApiBase() const { return cloud_api_base_; }
+
+private:
+    void fetchAndApplyParcelLayersAsync(
+        const std::string& region_name,
+        const std::string& region_corner,
+        const std::string& parcel_uuid,
+        int32_t parcel_local_id
+    );
+
+    void applyAnchorChatCommandAsync(
+        const std::string& region_name,
+        const std::string& region_corner,
+        const std::string& command_message
+    );
+
+    bool loadDownloadedLayerAssets(
+        const std::string& scene_id,
+        int revision_number,
+        const std::array<float, 3>& anchor_pos,
+        const std::string& manifest_json,
+        const std::string& assets_json,
+        std::string& out_error
+    );
+
+    void updateViewerHudBanner(const InRealmHudBannerState& state);
+    void syncNativeOceanHeight();
+
+    std::string cloud_api_base_;
+    std::string gateway_token_;
+    LLUUID self_avatar_id_;
+    bool initialized_{false};
+    uint64_t parcel_request_generation_{0};
+    boost::signals2::connection parcel_changed_conn_;
+
+    bool water_override_active_{false};
+    float active_water_z_{20.0f};
+    std::unordered_map<uint64_t, float> saved_region_water_heights_;
+
+    InRealmModeController controller_;
+    InRealmSceneBuilder scene_builder_;
+};
+
+} // namespace hybridworld::inrealm
