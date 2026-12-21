@@ -2337,6 +2337,14 @@ void InRealmSlHostBridge::rezInventoryItemAsync(
                 LL_WARNS("InRealm") << "Rez from InRealm Inventory failed: " << status.toString() << LL_ENDL;
                 return;
             }
+
+            // A rez may finish after the user has crossed into another parcel.
+            // Do not start a stale parcel refresh: it would advance the shared
+            // instance-request generation and invalidate the active parcel's fetch.
+            if (active_parcel_uuid_ != parcel_uuid)
+            {
+                return;
+            }
             fetchParcelInstancesAsync(parcel_uuid);
             fetchInventoryAsync();
         });
