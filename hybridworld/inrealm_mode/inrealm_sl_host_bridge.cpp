@@ -2234,6 +2234,11 @@ void InRealmSlHostBridge::copyParcelInstanceAsync(
             };
             if (active_parcel_uuid_ != parcel_uuid || parcel_request_generation_ != parcel_generation)
             {
+                // The optimistic local clone belongs to the old parcel/session.
+                // Remove it rather than leaving a viewer-only ghost after a
+                // parcel crossing or InRealm shutdown.
+                scene_builder_.removeItemById(local_item_id);
+                if (builder_updated_callback_) builder_updated_callback_();
                 transform_requests_in_flight_.erase(request_key);
                 pending_transform_updates_.erase(request_key);
                 pending_transform_deletes_.erase(request_key);
