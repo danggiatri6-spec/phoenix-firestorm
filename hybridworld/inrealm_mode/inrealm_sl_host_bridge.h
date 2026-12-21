@@ -8,6 +8,7 @@
 #include "v3math.h"
 #include <boost/signals2/connection.hpp>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <string>
