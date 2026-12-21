@@ -28052,5 +28052,16 @@ Change of this parameter will affect the layout of buttons in notification toast
       <key>Value</key>
       <string></string>
     </map>
+        <key>InRealmViewerSecret</key>
+    <map>
+      <key>Comment</key>
+      <string>Development-only InRealm SL identity HMAC secret. Never distribute a shared production secret in a public Viewer.</string>
+      <key>Persist</key>
+      <integer>0</integer>
+      <key>Type</key>
+      <string>String</string>
+      <key>Value</key>
+      <string></string>
+    </map>
     </map>
 </llsd>
