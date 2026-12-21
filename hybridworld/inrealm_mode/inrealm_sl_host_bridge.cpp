@@ -2213,8 +2213,9 @@ void InRealmSlHostBridge::updateParcelInstanceAsync(const SceneBuilderItem& item
     if (active_parcel_uuid_.empty() || item.cloud_instance_id.empty() || !item.can_modify) return;
 
     const std::string parcel_uuid = active_parcel_uuid_;
+    const uint64_t parcel_generation = parcel_request_generation_;
     const std::string instance_id = item.cloud_instance_id;
-    const std::string request_key = parcel_uuid + ":" + instance_id;
+    const std::string request_key = parcel_uuid + ":" + std::to_string(parcel_generation) + ":" + instance_id;
     // Once deletion is queued, later UI transform events must not resurrect
     // work for this instance.
     if (pending_transform_deletes_.find(request_key) != pending_transform_deletes_.end()) return;
@@ -2229,7 +2230,6 @@ void InRealmSlHostBridge::updateParcelInstanceAsync(const SceneBuilderItem& item
     if (identity_headers.empty()) return;
     std::string api_base = cloud_api_base_;
     while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
-    const uint64_t parcel_generation = parcel_request_generation_;
     transform_requests_in_flight_.insert(request_key);
 
     LLCoros::instance().launch("InRealmUpdateParcelInstanceCoro",
@@ -2303,7 +2303,8 @@ void InRealmSlHostBridge::deleteParcelInstanceAsync(
 {
     if (active_parcel_uuid_.empty() || cloud_instance_id.empty()) return;
     const std::string parcel_uuid = active_parcel_uuid_;
-    const std::string request_key = parcel_uuid + ":" + cloud_instance_id;
+    const uint64_t parcel_generation = parcel_request_generation_;
+    const std::string request_key = parcel_uuid + ":" + std::to_string(parcel_generation) + ":" + cloud_instance_id;
 
     // Deletion wins over transforms that have not yet been sent. If a transform
     // is already in flight, queue deletion behind it.
@@ -2319,8 +2320,6 @@ void InRealmSlHostBridge::deleteParcelInstanceAsync(
     }
     std::string api_base = cloud_api_base_;
     while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
-    const uint64_t parcel_generation = parcel_request_generation_;
-    pending_transform_deletes_.erase(request_key);
     transform_requests_in_flight_.insert(request_key);
 
     LLCoros::instance().launch("InRealmDeleteParcelInstanceCoro",
