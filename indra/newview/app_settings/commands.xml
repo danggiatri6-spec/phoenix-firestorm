@@ -696,4 +696,23 @@
         execute_function="Avatar.FaceNearest"
          />
 
+  <command name="inrealm_controls"
+           available_in_toybox="true"
+           icon="Command_View_Icon"
+           label_ref="Command_InRealm_Controls_Label"
+           tooltip_ref="Command_InRealm_Controls_Tooltip"
+           execute_function="InRealm.OpenControls"
+           is_running_function="Floater.IsOpen"
+           is_running_parameters="inrealm_control"
+           />
+  <command name="inrealm_builder"
+           available_in_toybox="true"
+           icon="Command_Build_Icon"
+           label_ref="Command_InRealm_Builder_Label"
+           tooltip_ref="Command_InRealm_Builder_Tooltip"
+           execute_function="InRealmBuilder.Toggle"
+           is_running_function="Floater.IsOpen"
+           is_running_parameters="inrealm_scene_builder"
+           />
+
 </commands>
