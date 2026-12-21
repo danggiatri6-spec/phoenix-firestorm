@@ -13236,6 +13236,23 @@ void initialize_menus()
             refresh_builder_ui("");
         });
 
+    // Dynamic toolbar commands may be instantiated before initialize_menus().
+    // Rebind existing buttons now; later-created buttons resolve the registered callbacks.
+    if (gViewerWindow && gViewerWindow->getRootView())
+    {
+        if (LLButton* btn = gViewerWindow->getRootView()->findChild<LLButton>("inrealm_controls"))
+        {
+            btn->setCommitCallback(open_inrealm_controls);
+        }
+        if (LLButton* btn = gViewerWindow->getRootView()->findChild<LLButton>("inrealm_builder"))
+        {
+            btn->setCommitCallback([refresh_builder_ui](LLUICtrl*, const LLSD&) {
+                LLFloaterReg::toggleInstance("inrealm_scene_builder");
+                refresh_builder_ui("");
+            });
+        }
+    }
+
     LLUICtrl::CommitCallbackRegistry::currentRegistrar().add("InRealmBuilder.Select",
         [](LLUICtrl* ctrl, const LLSD&) {
             if (auto* list = dynamic_cast<LLScrollListCtrl*>(ctrl))
