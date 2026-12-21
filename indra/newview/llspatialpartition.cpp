@@ -4357,10 +4357,27 @@ void LLCullResult::pushDrawable(LLDrawable* drawable)
     if (drawable)
     {
         const LLViewerObject* vobj = drawable->getVObj();
-        if (vobj && !vobj->isAvatar() && !vobj->isHUDAttachment() && !vobj->isAttachment() &&
-            !hybridworld::inrealm::InRealmSlHostBridge::getInstance()->shouldRenderObject(vobj))
+        if (vobj && !vobj->isAvatar() && !vobj->isHUDAttachment() && !vobj->isAttachment())
         {
-            return;
+            auto& inrealm = hybridworld::inrealm::InRealmSlHostBridge::getInstance();
+            if (!inrealm->shouldRenderObject(vobj))
+            {
+                return;
+            }
+
+            // LLViewerObject::updateSpatialExtents() builds this AABB around
+            // getRenderPosition() in agent space. Cull the entire drawable if
+            // any part crosses the active parcel or visual-height boundary.
+            const LLVector4a* extents = drawable->getSpatialExtents();
+            if (extents)
+            {
+                const LLVector3 min_agent(extents[0].getF32ptr());
+                const LLVector3 max_agent(extents[1].getF32ptr());
+                if (!inrealm->shouldRenderObjectBoundsAgent(min_agent, max_agent))
+                {
+                    return;
+                }
+            }
         }
     }
 #if LL_DEBUG_CULL_RESULT
