@@ -19,6 +19,7 @@
 #include <fstream>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace hybridworld::inrealm {
 
@@ -56,6 +57,9 @@ struct GlbRenderState {
     GLint u_sun_dir = -1;
     std::unordered_map<std::string, tinygltf::Model> pending_models;
     std::unordered_map<std::string, GlbModelGpu> gpu_models;
+    // GPU objects are retired on the viewer thread and deleted from render(),
+    // where the OpenGL context is guaranteed to be current.
+    std::vector<GlbModelGpu> retired_gpu_models;
 };
 
 GlbRenderState& glbState() {
@@ -438,13 +442,27 @@ void InRealmSceneBuilder::clearCloudModels() {
     }
 
     // Cloud GLBs can still be waiting for GPU upload when a parcel changes or
-    // an asset transaction fails. Drop those pending CPU-side models as well.
+    // an asset transaction fails. Drop pending CPU models and retire uploaded
+    // GPU models. Actual GL deletion is deferred until render(), because this
+    // method can run outside a frame with a current OpenGL context.
     auto& render_state = glbState();
     for (auto it = render_state.pending_models.begin(); it != render_state.pending_models.end(); )
     {
         if (it->first.compare(0, 6, "cloud:") == 0)
         {
             it = render_state.pending_models.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+    for (auto it = render_state.gpu_models.begin(); it != render_state.gpu_models.end(); )
+    {
+        if (it->first.compare(0, 6, "cloud:") == 0)
+        {
+            render_state.retired_gpu_models.emplace_back(std::move(it->second));
+            it = render_state.gpu_models.erase(it);
         }
         else
         {
@@ -591,6 +609,30 @@ void InRealmSceneBuilder::renderAll(const std::array<float, 3>& /*camera_pos*/) 
     }
 
     auto& st = glbState();
+
+    // Release retired cloud GL resources only on the render thread while the
+    // viewer's OpenGL context is current. Textures may be shared by multiple
+    // primitives in one model, so delete each texture name only once.
+    if (!st.retired_gpu_models.empty())
+    {
+        std::unordered_set<GLuint> retired_textures;
+        for (const auto& model : st.retired_gpu_models)
+        {
+            for (const auto& primitive : model.primitives)
+            {
+                if (primitive.vao) glDeleteVertexArrays(1, &primitive.vao);
+                if (primitive.vbo) glDeleteBuffers(1, &primitive.vbo);
+                if (primitive.ebo) glDeleteBuffers(1, &primitive.ebo);
+                if (primitive.tex_id) retired_textures.insert(primitive.tex_id);
+            }
+        }
+        for (const GLuint texture_id : retired_textures)
+        {
+            glDeleteTextures(1, &texture_id);
+        }
+        st.retired_gpu_models.clear();
+    }
+
     if (!st.pending_models.empty()) {
         for (const auto& [k, mdl] : st.pending_models) {
             uploadPendingModelToGpu(k, mdl);
