@@ -3321,3 +3321,12 @@ target_link_libraries(${VIEWER_BINARY_NAME}
     hybridworld_scene_deployment
 )
 
+if (MSVC)
+  set_property(SOURCE
+    inrealm/llinrealmsessionowner.cpp
+    inrealm/llinrealmstate.cpp
+    inrealm/llinrealmvisibility.cpp
+    inrealm/llinrealmvisibilitydescriptor.cpp
+    APPEND PROPERTY COMPILE_OPTIONS /utf-8)
+endif()
+
