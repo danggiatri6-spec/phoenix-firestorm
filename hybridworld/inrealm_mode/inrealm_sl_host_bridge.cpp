@@ -1442,6 +1442,13 @@ bool InRealmSlHostBridge::shouldRenderObjectBoundsAgent(const LLVector3& min_age
             obj_max_y >= pmin.mV[VY] && obj_min_y <= pmax.mV[VY]);
 }
 
+bool InRealmSlHostBridge::shouldRenderAvatarBoundsAgent(const LLVector3& min_agent, const LLVector3& max_agent) const
+{
+    // Avatar body extents use the same parcel rectangle and vertical privacy band
+    // as other scene geometry; the avatar root is checked separately.
+    return shouldRenderObjectBoundsAgent(min_agent, max_agent);
+}
+
 bool InRealmSlHostBridge::shouldRenderAvatar(const LLVOAvatar* avatar) const
 {
     if (!avatar || controller_.mode() != ViewerRenderMode::InRealmParcelMode)
