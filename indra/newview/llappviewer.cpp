@@ -40,7 +40,9 @@
 #include "llviewertexturelist.h"
 #include "llgroupmgr.h"
 #include "llagent.h"
+// <FS:IR> InRealm lifecycle integration
 #include "inrealm/llinrealmsessionowner.h"
+// </FS:IR>
 #include "llagentcamera.h"
 #include "llagentlanguage.h"
 #include "llagentui.h"
@@ -319,6 +321,7 @@ static int32_t gDiscordPartyCurrentSize;
 static int32_t gDiscordPartyMaxSize;
 #endif
 
+// <FS:IR> Own the optional InRealm session for the Viewer process lifetime.
 namespace
 {
 LLInRealmSessionOwner& getInRealmSessionOwner()
@@ -327,6 +330,7 @@ LLInRealmSessionOwner& getInRealmSessionOwner()
     return owner;
 }
 }
+// </FS:IR>
 
 const char* const CRASH_SETTINGS_FILE = "settings_crash_behavior.xml"; // <FS:ND/> We need this filename defined here.
 
@@ -6795,8 +6799,9 @@ void LLAppViewer::idleNetwork()
 
 void LLAppViewer::disconnectViewer()
 {
-    // Stop InRealm before LLAgent::cleanup() destroys Region notifications.
+    // <FS:IR> Stop InRealm before LLAgent::cleanup() destroys Region notifications.
     getInRealmSessionOwner().stop();
+    // </FS:IR>
 
     if (gDisconnected)
     {
@@ -7118,8 +7123,9 @@ F32 LLAppViewer::getMainloopTimeoutSec() const
 
 void LLAppViewer::handleLoginComplete()
 {
-    // Subscribe only after login completion; the owner snapshots the current Region.
+    // <FS:IR> Subscribe after login completion and snapshot the current Region.
     getInRealmSessionOwner().start();
+    // </FS:IR>
 
     gLoggedInTime.start();
     initMainloopTimeout("Mainloop Init");
