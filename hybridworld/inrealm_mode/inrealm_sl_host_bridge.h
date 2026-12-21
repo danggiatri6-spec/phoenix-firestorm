@@ -127,6 +127,7 @@ private:
     std::function<void()> builder_updated_callback_;
     boost::signals2::connection avatar_name_conn_;
     bool initialized_{false};
+    uint64_t inventory_request_generation_{0};
     uint64_t parcel_request_generation_{0};
     uint64_t parcel_instances_request_generation_{0};
     boost::signals2::connection parcel_changed_conn_;
