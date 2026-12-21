@@ -840,8 +840,11 @@ void InRealmSceneBuilder::saveAndPublishSceneAsync(
     const std::string& title,
     std::function<void(bool, const std::string&)> callback)
 {
+    // Snapshot every builder-dependent value before launching the coroutine.
+    // The coroutine may outlive this InRealmSceneBuilder instance.
     auto items = itemsSnapshot();
-    LLCoros::instance().launch("InRealmSaveAsSceneCoro", [this, cloud_api_base, api_key, title, items, callback]() {
+    const std::string manifest_str = buildManifestJson("pending", title);
+    LLCoros::instance().launch("InRealmSaveAsSceneCoro", [cloud_api_base, api_key, title, items, manifest_str, callback]() {
         LLCore::HttpOptions::ptr_t options = std::make_shared<LLCore::HttpOptions>();
         options->setFollowRedirects(false);
         LLCoreHttpUtil::HttpCoroutineAdapter::ptr_t adapter =
@@ -919,8 +922,17 @@ void InRealmSceneBuilder::saveAndPublishSceneAsync(
         }
 
         // 3. POST /api/v1/scenes/{id}/revisions
-        std::string manifest_str = buildManifestJson(scene_id, title);
-        std::string rev_body = "{\"manifest\":" + manifest_str + "}";
+        // The manifest was snapshotted before coroutine launch; patch in the
+        // server-assigned scene id without dereferencing the builder instance.
+        std::string revision_manifest = manifest_str;
+        const std::string pending_id = "\"scene_id\":\"pending\"";
+        const std::string assigned_id = "\"scene_id\":\"" + scene_id + "\"";
+        const auto scene_id_pos = revision_manifest.find(pending_id);
+        if (scene_id_pos != std::string::npos)
+        {
+            revision_manifest.replace(scene_id_pos, pending_id.size(), assigned_id);
+        }
+        std::string rev_body = "{\"manifest\":" + revision_manifest + "}";
         LLCore::BufferArray::ptr_t buf3(new LLCore::BufferArray());
         buf3->append(rev_body.data(), rev_body.size());
         LLSD res3 = adapter->postRawAndSuspend(req, cloud_api_base + "/api/v1/scenes/" + scene_id + "/revisions", buf3, options, makeHeaders("application/json"));
@@ -936,7 +948,15 @@ void InRealmSceneBuilder::saveAndPublishSceneAsync(
         buf4->append(pub_body.data(), pub_body.size());
         auto pub_headers = makeHeaders("application/json");
         pub_headers->append("X-HTTP-Method-Override", "PATCH");
-        adapter->postRawAndSuspend(req, cloud_api_base + "/api/v1/scenes/" + scene_id, buf4, options, pub_headers);
+        LLSD publish_result = adapter->postRawAndSuspend(
+            req, cloud_api_base + "/api/v1/scenes/" + scene_id, buf4, options, pub_headers);
+        LLCore::HttpStatus publish_status =
+            LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(publish_result);
+        if (!publish_status)
+        {
+            if (callback) callback(false, "Publish scene failed: " + publish_status.toString());
+            return;
+        }
 
         if (callback) callback(true, "Saved & Published: " + scene_id);
     });
