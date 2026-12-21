@@ -692,9 +692,9 @@ void main()
     final_col = mix(final_col, exact_horizon, horizon_fog);
     final_col = clamp(final_col, vec3(0.0), vec3(0.92));
 
-    // Seabed is rendered as its own opaque pass below the water surface.
-    // Opacity must therefore affect only the water column, regardless of seabed visibility.
-    float alpha = mix(u_opacity * 0.72, u_opacity, smoothstep(0.05, 0.48, water_depth));
+    float alpha = (u_seabed > 0.5)
+        ? 1.0
+        : mix(u_opacity * 0.72, u_opacity, smoothstep(0.05, 0.48, water_depth));
     alpha = max(alpha, total_foam * 0.94);
     alpha = mix(alpha, 1.0, horizon_fog);
 
@@ -1306,22 +1306,19 @@ void InRealmWaterRenderer::renderWaterLayers(double elapsed_seconds, const std::
 
     const float t = static_cast<float>(elapsed_seconds);
 
-    const LiveOceanTuning& tune = liveOceanTuning();
-
-    // The seabed is a separate opaque layer. Do not draw it when the user disables it.
-    if (tune.seabed_enabled > 0.5f) {
-        for (const auto& water : layers_) {
-            const float ocean_half_x = std::max(water.size_meters[0] * 0.5f, 1536.0f);
-            const float ocean_half_y = std::max(water.size_meters[1] * 0.5f, 1536.0f);
-            const float base_z = water.anchor_position[2] + water.local_water_level_offset;
-            renderOpaqueSeabed(water, ocean_half_x, ocean_half_y, base_z);
-        }
+    // First draw opaque seabed planes so shallow water shows depth and deep water never exposes void
+    for (const auto& water : layers_) {
+        const float ocean_half_x = std::max(water.size_meters[0] * 0.5f, 1536.0f);
+        const float ocean_half_y = std::max(water.size_meters[1] * 0.5f, 1536.0f);
+        const float base_z = water.anchor_position[2] + water.local_water_level_offset;
+        renderOpaqueSeabed(water, ocean_half_x, ocean_half_y, base_z);
     }
 
     if (!ensureOceanProgram()) {
-        gGL.setColorMask(true, true);
         return;
     }
+
+    const LiveOceanTuning& tune = liveOceanTuning();
     updateFftOcean(elapsed_seconds, tune.wave_speed);
 
     OceanGlState& st = oceanGl();
