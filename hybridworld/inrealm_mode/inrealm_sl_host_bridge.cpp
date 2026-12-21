@@ -526,6 +526,8 @@ void InRealmSlHostBridge::clearFailedParcelSceneState(const std::string& reason)
     // A failed multi-asset load must not leave cloud models or vertical/audio
     // floor metadata from a partially applied scene.
     scene_builder_.clearCloudModels();
+    controller_.terrainRenderer().clearAll();
+    controller_.waterRenderer().clearAll();
     {
         std::lock_guard<std::mutex> lock(floorState().mtx);
         floorState().layers.clear();
@@ -811,41 +813,41 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
         // InRealm sky/ocean settings behind.
         for (const auto& o : pending_env_settings)
         {
-                    LiveEnvState& env = liveEnvState();
-                    if (o.if_contains("wave"))            setLiveOceanWaveHeight(json_get_float(o, "wave", 0.48f));
-                    if (o.if_contains("speed"))           setLiveOceanWaveSpeed(json_get_float(o, "speed", 1.05f));
-                    if (o.if_contains("foam"))            setLiveOceanFoamScale(json_get_float(o, "foam", 1.25f));
-                    if (o.if_contains("shore"))           setLiveOceanShoreWidth(json_get_float(o, "shore", 1.0f));
-                    if (o.if_contains("opacity"))         setLiveOceanOpacity(json_get_float(o, "opacity", 0.94f));
-                    if (o.if_contains("reflect"))         setLiveOceanReflectivity(json_get_float(o, "reflect", 0.92f));
-                    if (o.if_contains("water_hue"))       setLiveOceanWaterHue(json_get_float(o, "water_hue", 0.25f));
-                    if (o.if_contains("water_sky_sync"))  setLiveOceanSkySync(json_get_float(o, "water_sky_sync", 0.45f));
-                    if (o.if_contains("glass_sea"))       setLiveOceanGlassSea(json_get_float(o, "glass_sea", 0.0f));
-                    if (o.if_contains("seabed"))          setLiveOceanSeabedEnabled(json_get_float(o, "seabed", 1.0f));
-                    if (o.if_contains("cloud"))           env.cloud_density = std::clamp(json_get_float(o, "cloud", 0.72f), 0.0f, 2.5f);
-                    if (o.if_contains("sun"))             env.sun_elev = std::clamp(json_get_float(o, "sun", 0.62f), -0.30f, 0.98f);
-                    if (o.if_contains("sun_azim"))        env.sun_azim_deg = std::clamp(json_get_float(o, "sun_azim", 38.0f), 0.0f, 360.0f);
-                    if (o.if_contains("moon_elev"))       env.moon_elev = std::clamp(json_get_float(o, "moon_elev", 0.42f), 0.05f, 0.92f);
-                    if (o.if_contains("moon_azim"))       env.moon_azim_deg = std::clamp(json_get_float(o, "moon_azim", 48.0f), 0.0f, 360.0f);
-                    if (o.if_contains("moon"))            env.moon_phase = std::clamp(json_get_float(o, "moon", 0.50f), 0.0f, 1.0f);
-                    if (o.if_contains("stars"))           env.star_density = std::clamp(json_get_float(o, "stars", 0.85f), 0.0f, 2.0f);
-                    if (o.if_contains("aurora"))          env.aurora_intensity = std::clamp(json_get_float(o, "aurora", 0.0f), 0.0f, 1.5f);
-                    if (o.if_contains("filter_strength")) env.filter_strength = std::clamp(json_get_float(o, "filter_strength", 0.78f), 0.0f, 1.0f);
-                    if (o.if_contains("weather_mode"))    env.weather_mode = json_get_int(o, "weather_mode", 0);
-                    if (o.if_contains("filter_mode"))     env.world_filter_mode = json_get_int(o, "filter_mode", -1);
-                    if (const auto* z = o.if_contains("zenith_rgb"); z && z->is_array() && z->as_array().size() == 3)
-                    {
-                        for (int i = 0; i < 3; ++i) env.zenith_rgb[i] = json_to_float(z->as_array()[i], env.zenith_rgb[i]);
-                    }
-                    if (const auto* h = o.if_contains("horizon_rgb"); h && h->is_array() && h->as_array().size() == 3)
-                    {
-                        for (int i = 0; i < 3; ++i) env.horizon_rgb[i] = json_to_float(h->as_array()[i], env.horizon_rgb[i]);
-                    }
-                    if (const auto* s = o.if_contains("sun_rgb"); s && s->is_array() && s->as_array().size() == 3)
-                    {
-                        for (int i = 0; i < 3; ++i) env.sun_rgb[i] = json_to_float(s->as_array()[i], env.sun_rgb[i]);
-                    }
-                    syncEnvToOcean();
+            LiveEnvState& env = liveEnvState();
+            if (o.if_contains("wave"))            setLiveOceanWaveHeight(json_get_float(o, "wave", 0.48f));
+            if (o.if_contains("speed"))           setLiveOceanWaveSpeed(json_get_float(o, "speed", 1.05f));
+            if (o.if_contains("foam"))            setLiveOceanFoamScale(json_get_float(o, "foam", 1.25f));
+            if (o.if_contains("shore"))           setLiveOceanShoreWidth(json_get_float(o, "shore", 1.0f));
+            if (o.if_contains("opacity"))         setLiveOceanOpacity(json_get_float(o, "opacity", 0.94f));
+            if (o.if_contains("reflect"))         setLiveOceanReflectivity(json_get_float(o, "reflect", 0.92f));
+            if (o.if_contains("water_hue"))       setLiveOceanWaterHue(json_get_float(o, "water_hue", 0.25f));
+            if (o.if_contains("water_sky_sync"))  setLiveOceanSkySync(json_get_float(o, "water_sky_sync", 0.45f));
+            if (o.if_contains("glass_sea"))       setLiveOceanGlassSea(json_get_float(o, "glass_sea", 0.0f));
+            if (o.if_contains("seabed"))          setLiveOceanSeabedEnabled(json_get_float(o, "seabed", 1.0f));
+            if (o.if_contains("cloud"))           env.cloud_density = std::clamp(json_get_float(o, "cloud", 0.72f), 0.0f, 2.5f);
+            if (o.if_contains("sun"))             env.sun_elev = std::clamp(json_get_float(o, "sun", 0.62f), -0.30f, 0.98f);
+            if (o.if_contains("sun_azim"))        env.sun_azim_deg = std::clamp(json_get_float(o, "sun_azim", 38.0f), 0.0f, 360.0f);
+            if (o.if_contains("moon_elev"))       env.moon_elev = std::clamp(json_get_float(o, "moon_elev", 0.42f), 0.05f, 0.92f);
+            if (o.if_contains("moon_azim"))       env.moon_azim_deg = std::clamp(json_get_float(o, "moon_azim", 48.0f), 0.0f, 360.0f);
+            if (o.if_contains("moon"))            env.moon_phase = std::clamp(json_get_float(o, "moon", 0.50f), 0.0f, 1.0f);
+            if (o.if_contains("stars"))           env.star_density = std::clamp(json_get_float(o, "stars", 0.85f), 0.0f, 2.0f);
+            if (o.if_contains("aurora"))          env.aurora_intensity = std::clamp(json_get_float(o, "aurora", 0.0f), 0.0f, 1.5f);
+            if (o.if_contains("filter_strength")) env.filter_strength = std::clamp(json_get_float(o, "filter_strength", 0.78f), 0.0f, 1.0f);
+            if (o.if_contains("weather_mode"))    env.weather_mode = json_get_int(o, "weather_mode", 0);
+            if (o.if_contains("filter_mode"))     env.world_filter_mode = json_get_int(o, "filter_mode", -1);
+            if (const auto* z = o.if_contains("zenith_rgb"); z && z->is_array() && z->as_array().size() == 3)
+            {
+                for (int i = 0; i < 3; ++i) env.zenith_rgb[i] = json_to_float(z->as_array()[i], env.zenith_rgb[i]);
+            }
+            if (const auto* h = o.if_contains("horizon_rgb"); h && h->is_array() && h->as_array().size() == 3)
+            {
+                for (int i = 0; i < 3; ++i) env.horizon_rgb[i] = json_to_float(h->as_array()[i], env.horizon_rgb[i]);
+            }
+            if (const auto* s = o.if_contains("sun_rgb"); s && s->is_array() && s->as_array().size() == 3)
+            {
+                for (int i = 0; i < 3; ++i) env.sun_rgb[i] = json_to_float(s->as_array()[i], env.sun_rgb[i]);
+            }
+            syncEnvToOcean();
         }
 
         {
