@@ -1239,7 +1239,8 @@ bool InRealmSlHostBridge::shouldRenderAvatarBoundsAgent(const LLVector3& min_age
     LLParcel* agent_parcel = LLViewerParcelMgr::getInstance()->getAgentParcel();
     if (!region || !agent_parcel)
     {
-        return true;
+        // Keep remote avatars hidden until the active parcel is known.
+        return false;
     }
 
     const LLVector3 rmin = region->getPosRegionFromAgent(min_agent);
