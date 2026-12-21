@@ -7,7 +7,7 @@
  layout="topleft"
  name="inrealm_scene_builder"
  save_rect="true"
- title="InRealm Scene Builder (Ctrl+Shift+B)"
+ title="InRealm Scene Builder (Ctrl+Alt+B)"
  width="340">
     <text follows="left|top" font="SansSerifBold" height="16" layout="topleft" left="10" name="lbl_items" top="10" width="320">Scene Objects</text>
     <scroll_list
@@ -85,5 +85,5 @@
         <button.commit_callback function="InRealmBuilder.SaveAsScene" />
     </button>
 
-    <text follows="left|top" height="26" layout="topleft" left="10" name="txt_builder_status" top="452" width="320">Ready (Ctrl+Shift+B to toggle)</text>
+    <text follows="left|top" height="26" layout="topleft" left="10" name="txt_builder_status" top="452" width="320">Ready (Ctrl+Alt+B to toggle)</text>
 </floater>
