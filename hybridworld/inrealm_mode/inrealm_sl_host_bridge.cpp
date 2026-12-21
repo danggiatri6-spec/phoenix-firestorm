@@ -17,6 +17,7 @@
 #include "llviewercontrol.h"
 #include "llviewerobject.h"
 #include "llviewerparcelmgr.h"
+#include "llviewerparceloverlay.h"
 #include "llviewerregion.h"
 #include "llviewertexture.h"
 #include "llvoavatar.h"
