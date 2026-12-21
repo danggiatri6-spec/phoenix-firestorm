@@ -74,6 +74,16 @@ public:
     const InRealmSceneBuilder& sceneBuilder() const { return scene_builder_; }
     const std::string& cloudApiBase() const { return cloud_api_base_; }
 
+    // Public UI facade. Network transport and identity signing remain private.
+    std::vector<InRealmInventoryEntry> inventorySnapshot() const;
+    void refreshInventory() { fetchInventoryAsync(); }
+    void rezInventoryItemAsync(const std::string& inventory_item_id, const std::array<float, 3>& world_position);
+    void copyParcelInstanceAsync(const std::string& source_instance_id, const std::string& local_item_id, const std::array<float, 3>& offset);
+    void updateParcelInstanceAsync(const SceneBuilderItem& item);
+    void deleteParcelInstanceAsync(const std::string& local_item_id, const std::string& cloud_instance_id);
+    void setInventoryUpdatedCallback(std::function<void()> callback) { inventory_updated_callback_ = std::move(callback); }
+    void setBuilderUpdatedCallback(std::function<void()> callback) { builder_updated_callback_ = std::move(callback); }
+
 private:
     void fetchAndApplyParcelLayersAsync(
         const std::string& region_name,
@@ -101,14 +111,6 @@ private:
     std::vector<std::pair<std::string, std::string>> buildSlIdentityHeaders() const;
     void fetchInventoryAsync();
     void fetchParcelInstancesAsync(const std::string& parcel_uuid);
-    void copyParcelInstanceAsync(const std::string& source_instance_id, const std::string& local_item_id, const std::array<float, 3>& offset);
-    void updateParcelInstanceAsync(const SceneBuilderItem& item);
-    void deleteParcelInstanceAsync(const std::string& local_item_id, const std::string& cloud_instance_id);
-    std::vector<InRealmInventoryEntry> inventorySnapshot() const;
-    void rezInventoryItemAsync(const std::string& inventory_item_id, const std::array<float, 3>& world_position);
-    void refreshInventory() { fetchInventoryAsync(); }
-    void setInventoryUpdatedCallback(std::function<void()> callback) { inventory_updated_callback_ = std::move(callback); }
-    void setBuilderUpdatedCallback(std::function<void()> callback) { builder_updated_callback_ = std::move(callback); }
     void syncNativeOceanHeight();
 
     std::string cloud_api_base_;
