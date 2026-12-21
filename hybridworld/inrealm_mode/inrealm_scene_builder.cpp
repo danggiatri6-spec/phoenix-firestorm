@@ -521,6 +521,10 @@ bool InRealmSceneBuilder::attachGlbToSelected(const std::string& file_path, std:
         out_error = "No item selected";
         return false;
     }
+    if (!items_[selected_index_].can_modify) {
+        out_error = "Selected parcel instance is not modifiable by this avatar";
+        return false;
+    }
     items_[selected_index_].local_glb_path = file_path;
     items_[selected_index_].model_key = key;
     items_[selected_index_].kind = "glb";
@@ -530,6 +534,7 @@ bool InRealmSceneBuilder::attachGlbToSelected(const std::string& file_path, std:
 bool InRealmSceneBuilder::removeSelected() {
     std::lock_guard<std::mutex> lk(mtx_);
     if (selected_index_ < 0 || selected_index_ >= static_cast<int>(items_.size())) return false;
+    if (!items_[selected_index_].can_modify) return false;
     items_.erase(items_.begin() + selected_index_);
     if (items_.empty()) selected_index_ = -1;
     else if (selected_index_ >= static_cast<int>(items_.size())) selected_index_ = static_cast<int>(items_.size()) - 1;
@@ -633,6 +638,7 @@ int InRealmSceneBuilder::selectedIndex() const {
 void InRealmSceneBuilder::moveSelected(float dx, float dy, float dz) {
     std::lock_guard<std::mutex> lk(mtx_);
     if (selected_index_ < 0 || selected_index_ >= static_cast<int>(items_.size())) return;
+    if (!items_[selected_index_].can_modify) return;
     items_[selected_index_].position[0] += dx;
     items_[selected_index_].position[1] += dy;
     items_[selected_index_].position[2] += dz;
@@ -641,12 +647,14 @@ void InRealmSceneBuilder::moveSelected(float dx, float dy, float dz) {
 void InRealmSceneBuilder::rotateSelectedYaw(float delta_deg) {
     std::lock_guard<std::mutex> lk(mtx_);
     if (selected_index_ < 0 || selected_index_ >= static_cast<int>(items_.size())) return;
+    if (!items_[selected_index_].can_modify) return;
     items_[selected_index_].rotation_deg[2] += delta_deg;
 }
 
 void InRealmSceneBuilder::scaleSelected(float delta) {
     std::lock_guard<std::mutex> lk(mtx_);
     if (selected_index_ < 0 || selected_index_ >= static_cast<int>(items_.size())) return;
+    if (!items_[selected_index_].can_modify) return;
     auto& s = items_[selected_index_].scale;
     s[0] = std::max(0.05f, s[0] + delta);
     s[1] = std::max(0.05f, s[1] + delta);
@@ -656,6 +664,7 @@ void InRealmSceneBuilder::scaleSelected(float delta) {
 void InRealmSceneBuilder::moveSelectedToWorld(const std::array<float, 3>& world_pos) {
     std::lock_guard<std::mutex> lk(mtx_);
     if (selected_index_ < 0 || selected_index_ >= static_cast<int>(items_.size())) return;
+    if (!items_[selected_index_].can_modify) return;
     items_[selected_index_].position = {
         world_pos[0] - anchor_pos_[0],
         world_pos[1] - anchor_pos_[1],
