@@ -1077,7 +1077,8 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
             const auto& content_obj = content_val->as_object();
             if (const auto* models_val = content_obj.if_contains("models"); models_val && models_val->is_array())
             {
-                scene_builder_.clearCloudModels();
+                // Cloud models were cleared once before processing the response;
+                // preserve models from earlier layers in this same parcel response.
                 for (const auto& m_val : models_val->as_array())
                 {
                     if (!m_val.is_object()) continue;
