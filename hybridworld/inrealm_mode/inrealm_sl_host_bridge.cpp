@@ -540,6 +540,16 @@ void InRealmSlHostBridge::onAgentParcelChanged()
     const std::string parcel_uuid = parcel->getID().asString();
     const int32_t parcel_local_id = parcel->getLocalID();
 
+    // Do not keep the previous parcel's isolation policy active while the new
+    // parcel's cloud lookup is pending. A changed parcel first falls back to
+    // standard SL; a matching response below will re-enable InRealm.
+    const ParcelIsolationConfig active_cfg = controller_.parcelFilter().config();
+    if (active_cfg.active_parcel_uuid != parcel_uuid ||
+        active_cfg.active_parcel_local_id != parcel_local_id)
+    {
+        controller_.onParcelChanged(parcel_uuid, parcel_local_id, false, "");
+    }
+
     if (cloud_api_base_.empty())
     {
         controller_.onParcelChanged(parcel_uuid, parcel_local_id, false, "");
