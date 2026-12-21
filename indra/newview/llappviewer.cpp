@@ -40,6 +40,7 @@
 #include "llviewertexturelist.h"
 #include "llgroupmgr.h"
 #include "llagent.h"
+#include "inrealm/llinrealmsessionowner.h"
 #include "llagentcamera.h"
 #include "llagentlanguage.h"
 #include "llagentui.h"
@@ -73,6 +74,16 @@
 #include "lltracethreadrecorder.h"
 #include "llviewerwindow.h"
 #include "llviewerdisplay.h"
+
+namespace
+{
+LLInRealmSessionOwner& getInRealmSessionOwner()
+{
+    static LLInRealmSessionOwner owner;
+    return owner;
+}
+}
+
 #include "llviewermedia.h"
 #include "llviewerparcelaskplay.h"
 #include "llviewerparcelmedia.h"
@@ -6784,6 +6795,9 @@ void LLAppViewer::idleNetwork()
 
 void LLAppViewer::disconnectViewer()
 {
+    // Stop InRealm before LLAgent::cleanup() destroys Region notifications.
+    getInRealmSessionOwner().stop();
+
     if (gDisconnected)
     {
         return;
@@ -7104,6 +7118,9 @@ F32 LLAppViewer::getMainloopTimeoutSec() const
 
 void LLAppViewer::handleLoginComplete()
 {
+    // Subscribe only after login completion; the owner snapshots the current Region.
+    getInRealmSessionOwner().start();
+
     gLoggedInTime.start();
     initMainloopTimeout("Mainloop Init");
     LLWindow* viewer_window = gViewerWindow->getWindow();
