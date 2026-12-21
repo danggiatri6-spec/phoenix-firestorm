@@ -35,6 +35,7 @@
 #include "llbutton.h"
 #include "lllineeditor.h"
 #include "llscrolllistctrl.h"
+#include "lltextbox.h"
 #include "inrealm_sl_host_bridge.h"
 
 // linden library includes
@@ -150,6 +151,7 @@
 #include "llwindow.h"
 #include "llpathfindingmanager.h"
 #include "llstartup.h"
+#include <sstream>
 #include <unordered_map>
 #include <boost/regex.hpp>
 #include <boost/algorithm/string.hpp>
