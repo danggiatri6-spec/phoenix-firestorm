@@ -778,8 +778,13 @@ void InRealmSceneBuilder::renderAll(const std::array<float, 3>& /*camera_pos*/) 
     }
 }
 
-std::string InRealmSceneBuilder::buildManifestJson(const std::string& scene_id, const std::string& title) const {
-    auto items = itemsSnapshot();
+namespace {
+
+std::string buildManifestJsonFromItems(
+    const std::vector<SceneBuilderItem>& items,
+    const std::string& scene_id,
+    const std::string& title)
+{
     boost::json::object root;
     root["format"] = "inrealm-scene-pack";
     root["formatVersion"] = 1;
@@ -817,6 +822,13 @@ std::string InRealmSceneBuilder::buildManifestJson(const std::string& scene_id, 
     return boost::json::serialize(root);
 }
 
+} // namespace
+
+std::string InRealmSceneBuilder::buildManifestJson(const std::string& scene_id, const std::string& title) const {
+    const auto items = itemsSnapshot();
+    return buildManifestJsonFromItems(items, scene_id, title);
+}
+
 bool InRealmSceneBuilder::exportLayoutJson(const std::string& title, const std::string& out_path, std::string& out_error) const {
     try {
         std::filesystem::path p(out_path);
@@ -842,8 +854,8 @@ void InRealmSceneBuilder::saveAndPublishSceneAsync(
 {
     // Snapshot every builder-dependent value before launching the coroutine.
     // The coroutine may outlive this InRealmSceneBuilder instance.
-    auto items = itemsSnapshot();
-    const std::string manifest_str = buildManifestJson("pending", title);
+    const auto items = itemsSnapshot();
+    const std::string manifest_str = buildManifestJsonFromItems(items, "pending", title);
     LLCoros::instance().launch("InRealmSaveAsSceneCoro", [cloud_api_base, api_key, title, items, manifest_str, callback]() {
         LLCore::HttpOptions::ptr_t options = std::make_shared<LLCore::HttpOptions>();
         options->setFollowRedirects(false);
