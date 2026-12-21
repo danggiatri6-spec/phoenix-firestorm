@@ -816,6 +816,19 @@ void InRealmSlHostBridge::shutdown()
     initialized_ = false;
     active_parcel_uuid_.clear();
     sl_username_.clear();
+    // Requests carry parcel generations, so stale coroutines cannot reuse
+    // these slots after reinitialization. Drop queued optimistic work now.
+    transform_requests_in_flight_.clear();
+    pending_transform_updates_.clear();
+    pending_transform_deletes_.clear();
+    for (const auto& entry : pending_transform_copies_)
+    {
+        for (const PendingParcelCopy& copy : entry.second)
+        {
+            scene_builder_.removeItemById(copy.local_item_id);
+        }
+    }
+    pending_transform_copies_.clear();
     water_override_active_ = false;
     for (const auto& kv : saved_region_water_heights_)
     {
