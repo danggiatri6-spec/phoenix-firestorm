@@ -115,7 +115,9 @@ bool isRegionZRangeWithinVerticalBand(float min_z_region, float max_z_region)
     {
         const float band_min = l.anchor_z_region - 50.0f;
         const float band_max = l.anchor_z_region + 80.0f;
-        if (max_z_region >= band_min && min_z_region <= band_max)
+        // Privacy is all-or-nothing for a drawable: an overlapping AABB is
+        // not sufficient because it would reveal geometry beyond the scene band.
+        if (min_z_region >= band_min && max_z_region <= band_max)
         {
             return true;
         }
@@ -1617,8 +1619,10 @@ bool InRealmSlHostBridge::shouldRenderObjectBoundsAgent(const LLVector3& min_age
     const float obj_min_y = llmin(rmin.mV[VY], rmax.mV[VY]);
     const float obj_max_y = llmax(rmin.mV[VY], rmax.mV[VY]);
 
-    return (obj_max_x >= pmin.mV[VX] && obj_min_x <= pmax.mV[VX] &&
-            obj_max_y >= pmin.mV[VY] && obj_min_y <= pmax.mV[VY]);
+    // Require the complete world-space AABB to fit inside the parcel bounds.
+    // Testing only for intersection leaks the portion extending across an edge.
+    return (obj_min_x >= pmin.mV[VX] && obj_max_x <= pmax.mV[VX] &&
+            obj_min_y >= pmin.mV[VY] && obj_max_y <= pmax.mV[VY]);
 }
 
 bool InRealmSlHostBridge::shouldRenderAvatarBoundsAgent(const LLVector3& min_agent, const LLVector3& max_agent) const
