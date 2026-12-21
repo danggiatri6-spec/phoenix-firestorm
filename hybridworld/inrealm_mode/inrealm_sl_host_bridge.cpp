@@ -2212,13 +2212,16 @@ void InRealmSlHostBridge::updateParcelInstanceAsync(const SceneBuilderItem& item
 {
     if (active_parcel_uuid_.empty() || item.cloud_instance_id.empty() || !item.can_modify) return;
 
+    const std::string parcel_uuid = active_parcel_uuid_;
     const std::string instance_id = item.cloud_instance_id;
-    // A drag/slider may produce many updates before the previous HTTP request
-    // completes. Keep only the newest transform and send it after the in-flight
-    // request finishes, so writes for one instance cannot overtake each other.
-    if (transform_requests_in_flight_.find(instance_id) != transform_requests_in_flight_.end())
+    const std::string request_key = parcel_uuid + ":" + instance_id;
+    // Once deletion is queued, later UI transform events must not resurrect
+    // work for this instance.
+    if (pending_transform_deletes_.find(request_key) != pending_transform_deletes_.end()) return;
+
+    if (transform_requests_in_flight_.find(request_key) != transform_requests_in_flight_.end())
     {
-        pending_transform_updates_[instance_id] = item;
+        pending_transform_updates_[request_key] = item;
         return;
     }
 
@@ -2226,12 +2229,11 @@ void InRealmSlHostBridge::updateParcelInstanceAsync(const SceneBuilderItem& item
     if (identity_headers.empty()) return;
     std::string api_base = cloud_api_base_;
     while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
-    const std::string parcel_uuid = active_parcel_uuid_;
     const uint64_t parcel_generation = parcel_request_generation_;
-    transform_requests_in_flight_.insert(instance_id);
+    transform_requests_in_flight_.insert(request_key);
 
     LLCoros::instance().launch("InRealmUpdateParcelInstanceCoro",
-        [this, api_base, parcel_uuid, parcel_generation, item, identity_headers, instance_id]() {
+        [this, api_base, parcel_uuid, parcel_generation, item, identity_headers, instance_id, request_key]() {
             auto options = std::make_shared<LLCore::HttpOptions>();
             options->setFollowRedirects(false);
             auto headers = std::make_shared<LLCore::HttpHeaders>();
@@ -2257,8 +2259,9 @@ void InRealmSlHostBridge::updateParcelInstanceAsync(const SceneBuilderItem& item
 
             if (active_parcel_uuid_ != parcel_uuid || parcel_request_generation_ != parcel_generation)
             {
-                pending_transform_updates_.erase(instance_id);
-                transform_requests_in_flight_.erase(instance_id);
+                pending_transform_updates_.erase(request_key);
+                pending_transform_deletes_.erase(request_key);
+                transform_requests_in_flight_.erase(request_key);
                 return;
             }
             if (!status)
@@ -2267,18 +2270,29 @@ void InRealmSlHostBridge::updateParcelInstanceAsync(const SceneBuilderItem& item
                                     << ": " << status.toString() << LL_ENDL;
             }
 
-            auto pending = pending_transform_updates_.find(instance_id);
+            // A queued delete supersedes any coalesced transform. Release this
+            // slot first, then dispatch delete as the next serialized operation.
+            auto deletion = pending_transform_deletes_.find(request_key);
+            if (deletion != pending_transform_deletes_.end())
+            {
+                const std::string local_item_id = deletion->second;
+                pending_transform_deletes_.erase(deletion);
+                pending_transform_updates_.erase(request_key);
+                transform_requests_in_flight_.erase(request_key);
+                deleteParcelInstanceAsync(local_item_id, instance_id);
+                return;
+            }
+
+            auto pending = pending_transform_updates_.find(request_key);
             if (pending == pending_transform_updates_.end())
             {
-                transform_requests_in_flight_.erase(instance_id);
+                transform_requests_in_flight_.erase(request_key);
                 return;
             }
 
             SceneBuilderItem latest_item = std::move(pending->second);
             pending_transform_updates_.erase(pending);
-            transform_requests_in_flight_.erase(instance_id);
-            // Re-enter through the public method so permissions, parcel state,
-            // identity headers, and the next serialization slot are revalidated.
+            transform_requests_in_flight_.erase(request_key);
             updateParcelInstanceAsync(latest_item);
         });
 }
@@ -2288,13 +2302,29 @@ void InRealmSlHostBridge::deleteParcelInstanceAsync(
     const std::string& cloud_instance_id)
 {
     if (active_parcel_uuid_.empty() || cloud_instance_id.empty()) return;
+    const std::string parcel_uuid = active_parcel_uuid_;
+    const std::string request_key = parcel_uuid + ":" + cloud_instance_id;
+
+    // Deletion wins over transforms that have not yet been sent. If a transform
+    // is already in flight, queue deletion behind it.
+    pending_transform_updates_.erase(request_key);
+    pending_transform_deletes_[request_key] = local_item_id;
+    if (transform_requests_in_flight_.find(request_key) != transform_requests_in_flight_.end()) return;
+
     const auto identity_headers = buildSlIdentityHeaders();
-    if (identity_headers.empty()) return;
+    if (identity_headers.empty())
+    {
+        pending_transform_deletes_.erase(request_key);
+        return;
+    }
     std::string api_base = cloud_api_base_;
     while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
-    const std::string parcel_uuid = active_parcel_uuid_;
+    const uint64_t parcel_generation = parcel_request_generation_;
+    pending_transform_deletes_.erase(request_key);
+    transform_requests_in_flight_.insert(request_key);
+
     LLCoros::instance().launch("InRealmDeleteParcelInstanceCoro",
-        [this, api_base, parcel_uuid, local_item_id, cloud_instance_id, identity_headers]() {
+        [this, api_base, parcel_uuid, parcel_generation, local_item_id, cloud_instance_id, request_key, identity_headers]() {
             auto options = std::make_shared<LLCore::HttpOptions>();
             options->setFollowRedirects(false);
             auto headers = std::make_shared<LLCore::HttpHeaders>();
@@ -2308,7 +2338,17 @@ void InRealmSlHostBridge::deleteParcelInstanceAsync(
                 options, headers);
             LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
             LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
-            if (active_parcel_uuid_ != parcel_uuid) return;
+
+            if (active_parcel_uuid_ != parcel_uuid || parcel_request_generation_ != parcel_generation)
+            {
+                transform_requests_in_flight_.erase(request_key);
+                pending_transform_updates_.erase(request_key);
+                pending_transform_deletes_.erase(request_key);
+                return;
+            }
+            transform_requests_in_flight_.erase(request_key);
+            pending_transform_updates_.erase(request_key);
+            pending_transform_deletes_.erase(request_key);
             if (!status)
             {
                 if (builder_updated_callback_) builder_updated_callback_();
