@@ -2227,10 +2227,11 @@ void InRealmSlHostBridge::updateParcelInstanceAsync(const SceneBuilderItem& item
     std::string api_base = cloud_api_base_;
     while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
     const std::string parcel_uuid = active_parcel_uuid_;
+    const uint64_t parcel_generation = parcel_request_generation_;
     transform_requests_in_flight_.insert(instance_id);
 
     LLCoros::instance().launch("InRealmUpdateParcelInstanceCoro",
-        [this, api_base, parcel_uuid, item, identity_headers, instance_id]() {
+        [this, api_base, parcel_uuid, parcel_generation, item, identity_headers, instance_id]() {
             auto options = std::make_shared<LLCore::HttpOptions>();
             options->setFollowRedirects(false);
             auto headers = std::make_shared<LLCore::HttpHeaders>();
@@ -2254,7 +2255,7 @@ void InRealmSlHostBridge::updateParcelInstanceAsync(const SceneBuilderItem& item
             LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
             LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
 
-            if (active_parcel_uuid_ != parcel_uuid)
+            if (active_parcel_uuid_ != parcel_uuid || parcel_request_generation_ != parcel_generation)
             {
                 pending_transform_updates_.erase(instance_id);
                 transform_requests_in_flight_.erase(instance_id);
