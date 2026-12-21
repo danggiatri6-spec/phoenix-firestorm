@@ -454,7 +454,8 @@ bool InRealmSceneBuilder::validateCloudModelBytes(
     {
         if (image.width <= 0 || image.height <= 0 || image.width > 4096 || image.height > 4096 ||
             static_cast<uint64_t>(image.width) * static_cast<uint64_t>(image.height) > 16u * 1024u * 1024u ||
-            image.image.empty() || !image.uri.empty())
+            image.image.empty() || !image.uri.empty() || image.bufferView < 0 ||
+            image.bufferView >= static_cast<int>(model.bufferViews.size()))
         {
             out_error = "GLB image is invalid, external, or exceeds 4096x4096 / 16M pixel limits";
             return false;
@@ -691,10 +692,24 @@ void InRealmSceneBuilder::clearCloudModels() {
 }
 
 int InRealmSceneBuilder::addLocalGlb(const std::string& file_path, const std::array<float, 3>& world_pos, std::string& out_error) {
+    std::error_code file_error;
+    const auto file_size = std::filesystem::file_size(file_path, file_error);
+    if (file_error || file_size == 0 || file_size > 128u * 1024u * 1024u) {
+        out_error = "Local GLB is missing, empty, or exceeds the 128 MiB limit";
+        return -1;
+    }
+    std::vector<uint8_t> bytes(static_cast<size_t>(file_size));
+    std::ifstream input(file_path, std::ios::binary);
+    if (!input || !input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))) {
+        out_error = "Unable to read local GLB";
+        return -1;
+    }
+    if (!validateCloudModelBytes(bytes, out_error)) return -1;
+
     tinygltf::TinyGLTF loader;
     tinygltf::Model model;
     std::string err, warn;
-    if (!loader.LoadBinaryFromFile(&model, &err, &warn, file_path)) {
+    if (!loader.LoadBinaryFromMemory(&model, &err, &warn, bytes.data(), static_cast<unsigned int>(bytes.size()))) {
         out_error = "Failed to load GLB: " + err;
         return -1;
     }
@@ -743,10 +758,24 @@ int InRealmSceneBuilder::addPlaceholder(const std::string& kind, const std::arra
 }
 
 bool InRealmSceneBuilder::attachGlbToSelected(const std::string& file_path, std::string& out_error) {
+    std::error_code file_error;
+    const auto file_size = std::filesystem::file_size(file_path, file_error);
+    if (file_error || file_size == 0 || file_size > 128u * 1024u * 1024u) {
+        out_error = "Local GLB is missing, empty, or exceeds the 128 MiB limit";
+        return false;
+    }
+    std::vector<uint8_t> bytes(static_cast<size_t>(file_size));
+    std::ifstream input(file_path, std::ios::binary);
+    if (!input || !input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))) {
+        out_error = "Unable to read local GLB";
+        return false;
+    }
+    if (!validateCloudModelBytes(bytes, out_error)) return false;
+
     tinygltf::TinyGLTF loader;
     tinygltf::Model model;
     std::string err, warn;
-    if (!loader.LoadBinaryFromFile(&model, &err, &warn, file_path)) {
+    if (!loader.LoadBinaryFromMemory(&model, &err, &warn, bytes.data(), static_cast<unsigned int>(bytes.size()))) {
         out_error = "Failed to load GLB: " + err;
         return false;
     }
