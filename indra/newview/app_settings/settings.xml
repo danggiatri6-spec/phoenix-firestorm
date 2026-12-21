@@ -28041,6 +28041,17 @@ Change of this parameter will affect the layout of buttons in notification toast
       <key>Value</key>
       <string>http://127.0.0.1:8000</string>
     </map>
+        <key>InRealmAssetAllowedHosts</key>
+    <map>
+      <key>Comment</key>
+      <string>Comma-separated exact HTTPS hostnames allowed for InRealm scene asset downloads (for example, your R2/S3 asset hostnames). The configured HTTPS Cloud API hostname is allowed automatically.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>String</string>
+      <key>Value</key>
+      <string></string>
+    </map>
         <key>InRealmGatewayToken</key>
     <map>
       <key>Comment</key>
