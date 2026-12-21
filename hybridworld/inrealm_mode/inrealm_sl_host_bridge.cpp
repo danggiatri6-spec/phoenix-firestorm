@@ -2,11 +2,11 @@
 #include "inrealm_sl_host_bridge.h"
 
 #include "llagent.h"
+#include "llavatarnamecache.h"
 #include "llaudioengine.h"
 #include "llcorehttputil.h"
 #include "llcoros.h"
 #include "llenvironment.h"
-#include "llfloaterreg.h"
 #include "llgl.h"
 #include "llglslshader.h"
 #include "llnotificationsutil.h"
@@ -24,13 +24,15 @@
 #include "llworld.h"
 
 #include <boost/json.hpp>
-#include <algorithm>
-#include <cstddef>
-#include <cstring>
 #include <deque>
 #include <mutex>
 #include <sstream>
 #include <unordered_map>
+#include <ctime>
+#include <iomanip>
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
+#include <openssl/rand.h>
 
 namespace hybridworld::inrealm {
 
@@ -66,8 +68,6 @@ namespace {
 
 struct FloorLayerInfo {
     float anchor_z_region = 0.0f;
-    float min_z_offset = -50.0f;
-    float max_z_offset = 80.0f;
     float layer_radius_z = 30.0f;
     std::string audio_stream_url;
 };
@@ -93,13 +93,10 @@ bool isRegionZWithinVerticalBand(float z_region)
     {
         return true;
     }
-    // Visual height bounds are independent from the audio radius. Defaults
-    // preserve the legacy -50m/+80m band until a layer supplies explicit offsets.
+    // Visible if within [anchor_z - 50m, anchor_z + 80m] of any active InRealm scene layer
     for (const FloorLayerInfo& l : floorState().layers)
     {
-        const float band_min = l.anchor_z_region + std::min(l.min_z_offset, l.max_z_offset);
-        const float band_max = l.anchor_z_region + std::max(l.min_z_offset, l.max_z_offset);
-        if (z_region >= band_min && z_region <= band_max)
+        if (z_region >= (l.anchor_z_region - 50.0f) && z_region <= (l.anchor_z_region + 80.0f))
         {
             return true;
         }
@@ -116,11 +113,9 @@ bool isRegionZRangeWithinVerticalBand(float min_z_region, float max_z_region)
     }
     for (const FloorLayerInfo& l : floorState().layers)
     {
-        const float band_min = l.anchor_z_region + std::min(l.min_z_offset, l.max_z_offset);
-        const float band_max = l.anchor_z_region + std::max(l.min_z_offset, l.max_z_offset);
-        // Privacy boundary: render an object only when its complete vertical
-        // bounds fit inside at least one configured visual layer.
-        if (min_z_region >= band_min && max_z_region <= band_max)
+        const float band_min = l.anchor_z_region - 50.0f;
+        const float band_max = l.anchor_z_region + 80.0f;
+        if (max_z_region >= band_min && min_z_region <= band_max)
         {
             return true;
         }
@@ -460,6 +455,282 @@ int32_t getAgentParcelLocalIdAtGlobal(const LLVector3d& pos_global)
 
 } // namespace
 
+
+std::vector<std::pair<std::string, std::string>> InRealmSlHostBridge::buildSlIdentityHeaders() const
+{
+    std::vector<std::pair<std::string, std::string>> headers;
+    if (self_avatar_id_.isNull() || sl_username_.empty())
+    {
+        return headers;
+    }
+
+    const std::string avatar_uuid = self_avatar_id_.asString();
+    headers.emplace_back("X-InRealm-SL-Avatar-UUID", avatar_uuid);
+    headers.emplace_back("X-InRealm-SL-Username", sl_username_);
+
+    if (viewer_secret_.empty())
+    {
+        return headers; // Development only; production Cloud rejects unsigned viewer requests.
+    }
+
+    const std::string timestamp = std::to_string(static_cast<long long>(std::time(nullptr)));
+    std::array<unsigned char, 16> nonce_bytes{};
+    if (RAND_bytes(nonce_bytes.data(), static_cast<int>(nonce_bytes.size())) != 1)
+    {
+        LL_WARNS("InRealm") << "Unable to create SL request nonce" << LL_ENDL;
+        return {};
+    }
+    std::ostringstream nonce_stream;
+    nonce_stream << std::hex << std::setfill('0');
+    for (unsigned char byte : nonce_bytes)
+    {
+        nonce_stream << std::setw(2) << static_cast<unsigned int>(byte);
+    }
+    const std::string nonce = nonce_stream.str();
+    const std::string payload = avatar_uuid + "|" + sl_username_ + "|" + timestamp + "|" + nonce;
+
+    unsigned char digest[EVP_MAX_MD_SIZE]{};
+    unsigned int digest_len = 0;
+    if (!HMAC(
+            EVP_sha256(),
+            viewer_secret_.data(),
+            static_cast<int>(viewer_secret_.size()),
+            reinterpret_cast<const unsigned char*>(payload.data()),
+            payload.size(),
+            digest,
+            &digest_len))
+    {
+        LL_WARNS("InRealm") << "Unable to sign SL identity request" << LL_ENDL;
+        return {};
+    }
+
+    std::ostringstream signature;
+    signature << std::hex << std::setfill('0');
+    for (unsigned int i = 0; i < digest_len; ++i)
+    {
+        signature << std::setw(2) << static_cast<unsigned int>(digest[i]);
+    }
+
+    headers.emplace_back("X-InRealm-SL-Timestamp", timestamp);
+    headers.emplace_back("X-InRealm-SL-Signature", signature.str());
+    headers.emplace_back("X-InRealm-SL-Nonce", nonce);
+    return headers;
+}
+
+void InRealmSlHostBridge::fetchInventoryAsync()
+{
+    if (cloud_api_base_.empty() || self_avatar_id_.isNull() || sl_username_.empty())
+    {
+        return;
+    }
+    std::string api_base = cloud_api_base_;
+    while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
+    const auto identity_headers = buildSlIdentityHeaders();
+    if (identity_headers.empty())
+    {
+        LL_WARNS("InRealm") << "SL inventory sync skipped: identity headers unavailable" << LL_ENDL;
+        return;
+    }
+    const std::string requested_avatar_uuid = self_avatar_id_.asString();
+
+    LLCoros::instance().launch("InRealmInventoryCoro", [this, api_base, identity_headers, requested_avatar_uuid]() {
+        auto options = std::make_shared<LLCore::HttpOptions>();
+        options->setFollowRedirects(false);
+        auto headers = std::make_shared<LLCore::HttpHeaders>();
+        for (const auto& entry : identity_headers) headers->append(entry.first, entry.second);
+        headers->append("Accept", "application/json");
+
+        auto adapter = std::make_shared<LLCoreHttpUtil::HttpCoroutineAdapter>(
+            "InRealmInventory", LLCore::HttpRequest::DEFAULT_POLICY_ID);
+        auto request = std::make_shared<LLCore::HttpRequest>();
+        auto body = std::make_shared<LLCore::BufferArray>();
+        const std::string empty_json = "{}";
+        body->append(empty_json.data(), empty_json.size());
+        LLSD claim_result = adapter->postRawAndSuspend(
+            request, api_base + "/api/v1/inrealm/sl-claim", body, options, headers);
+        LLSD claim_status = claim_result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
+        LLCore::HttpStatus claim_http_status =
+            LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(claim_status);
+        if (!claim_http_status)
+        {
+            LL_WARNS("InRealm") << "SL inventory claim failed: " << claim_http_status.toString() << LL_ENDL;
+            return;
+        }
+
+        auto get_request = std::make_shared<LLCore::HttpRequest>();
+        auto get_headers = std::make_shared<LLCore::HttpHeaders>();
+        for (const auto& entry : this->buildSlIdentityHeaders()) get_headers->append(entry.first, entry.second);
+        get_headers->append("Accept", "application/json");
+        LLSD result = adapter->getRawAndSuspend(
+            get_request, api_base + "/api/v1/inrealm/inventory", options, get_headers);
+        LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
+        LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
+        if (!status)
+        {
+            LL_WARNS("InRealm") << "SL inventory fetch failed: " << status.toString() << LL_ENDL;
+            return;
+        }
+        const LLSD::Binary& raw = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS_RAW].asBinary();
+        const std::string json(reinterpret_cast<const char*>(raw.data()), raw.size());
+        try
+        {
+            const auto parsed = boost::json::parse(json);
+            const auto* items = parsed.is_object() ? parsed.as_object().if_contains("items") : nullptr;
+            std::vector<InRealmInventoryEntry> inventory;
+            if (items && items->is_array())
+            {
+                for (const auto& value : items->as_array())
+                {
+                    if (!value.is_object()) continue;
+                    const auto& object = value.as_object();
+                    InRealmInventoryEntry entry;
+                    entry.id = json_get_string(object, "id");
+                    entry.asset_id = json_get_string(object, "assetId");
+                    entry.asset_url = json_get_string(object, "assetUrl");
+                    entry.name = json_get_string(object, "name", entry.id);
+                    entry.category = json_get_string(object, "category", "decor");
+                    entry.allow_copy = json_get_bool(object, "allowCopy", true);
+                    if (const auto* deployed = object.if_contains("deployedCount"); deployed && deployed->is_int64())
+                        entry.deployed_count = static_cast<int>(deployed->as_int64());
+                    if (!entry.id.empty() && !entry.asset_url.empty()) inventory.push_back(std::move(entry));
+                }
+            }
+            if (self_avatar_id_.asString() != requested_avatar_uuid) return;
+            {
+                std::lock_guard<std::mutex> lock(inventory_mtx_);
+                inventory_items_ = std::move(inventory);
+            }
+            if (inventory_updated_callback_) inventory_updated_callback_();
+            LL_INFOS("InRealm") << "SL Inventory synchronized: " << inventorySnapshot().size()
+                                << " item(s)" << LL_ENDL;
+        }
+        catch (const std::exception& e)
+        {
+            LL_WARNS("InRealm") << "Invalid SL inventory JSON: " << e.what() << LL_ENDL;
+        }
+    });
+}
+
+void InRealmSlHostBridge::fetchParcelInstancesAsync(const std::string& parcel_uuid)
+{
+    if (cloud_api_base_.empty() || self_avatar_id_.isNull() || sl_username_.empty() || parcel_uuid.empty())
+    {
+        return;
+    }
+    std::string api_base = cloud_api_base_;
+    while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
+    const auto identity_headers = buildSlIdentityHeaders();
+    if (identity_headers.empty())
+    {
+        return;
+    }
+
+    LLCoros::instance().launch("InRealmParcelInstancesCoro", [this, api_base, parcel_uuid, identity_headers]() {
+        auto options = std::make_shared<LLCore::HttpOptions>();
+        options->setFollowRedirects(false);
+        auto headers = std::make_shared<LLCore::HttpHeaders>();
+        for (const auto& entry : identity_headers) headers->append(entry.first, entry.second);
+        headers->append("Accept", "application/json");
+        auto adapter = std::make_shared<LLCoreHttpUtil::HttpCoroutineAdapter>(
+            "InRealmParcelInstances", LLCore::HttpRequest::DEFAULT_POLICY_ID);
+        auto request = std::make_shared<LLCore::HttpRequest>();
+        const std::string url = api_base + "/api/v1/inrealm/parcels/" + parcel_uuid + "/instances";
+        LLSD result = adapter->getRawAndSuspend(request, url, options, headers);
+        LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
+        LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
+        if (!status)
+        {
+            LL_WARNS("InRealm") << "Parcel instance fetch failed: " << status.toString() << LL_ENDL;
+            return;
+        }
+
+        const LLSD::Binary& raw = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS_RAW].asBinary();
+        const std::string json(reinterpret_cast<const char*>(raw.data()), raw.size());
+        try
+        {
+            const auto parsed = boost::json::parse(json);
+            if (!parsed.is_object()) return;
+            const auto* instances = parsed.as_object().if_contains("instances");
+            if (!instances || !instances->is_array()) return;
+            if (active_parcel_uuid_ != parcel_uuid) return;
+
+            scene_builder_.clearCloudModels();
+            std::unordered_map<std::string, std::vector<uint8_t>> asset_cache;
+            for (const auto& value : instances->as_array())
+            {
+                if (!value.is_object()) continue;
+                const auto& object = value.as_object();
+                const std::string instance_id = json_get_string(object, "id");
+                const std::string asset_id = json_get_string(object, "assetId");
+                const std::string asset_url = json_get_string(object, "assetUrl");
+                const std::string name = json_get_string(object, "name", instance_id);
+                if (active_parcel_uuid_ != parcel_uuid) return;
+                if (instance_id.empty() || asset_id.empty() || asset_url.empty()) continue;
+
+                auto cached = asset_cache.find(asset_id);
+                if (cached == asset_cache.end())
+                {
+                    auto asset_request = std::make_shared<LLCore::HttpRequest>();
+                    auto asset_headers = std::make_shared<LLCore::HttpHeaders>();
+                    asset_headers->append("Accept", "model/gltf-binary, application/octet-stream");
+                    LLSD asset_result = adapter->getRawAndSuspend(
+                        asset_request, asset_url, options, asset_headers);
+                    LLSD asset_http_results = asset_result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
+                    LLCore::HttpStatus asset_status =
+                        LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(asset_http_results);
+                    if (!asset_status)
+                    {
+                        LL_WARNS("InRealm") << "GLB download failed for " << asset_id
+                                            << ": " << asset_status.toString() << LL_ENDL;
+                        continue;
+                    }
+                    const LLSD::Binary& bytes = asset_result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS_RAW].asBinary();
+                    cached = asset_cache.emplace(asset_id, std::vector<uint8_t>(bytes.begin(), bytes.end())).first;
+                }
+                if (active_parcel_uuid_ != parcel_uuid) return;
+
+                std::array<float, 3> position{0.0f, 0.0f, 0.0f};
+                std::array<float, 3> rotation{0.0f, 0.0f, 0.0f};
+                std::array<float, 3> scale{1.0f, 1.0f, 1.0f};
+                auto read_vec3 = [](const boost::json::object& obj, const char* key, std::array<float, 3>& out) {
+                    const auto* val = obj.if_contains(key);
+                    if (!val || !val->is_array() || val->as_array().size() != 3) return;
+                    for (size_t i = 0; i < 3; ++i)
+                    {
+                        if (val->as_array()[i].is_number()) out[i] = static_cast<float>(val->as_array()[i].as_double());
+                    }
+                };
+                read_vec3(object, "position", position);
+                read_vec3(object, "rotation", rotation);
+                read_vec3(object, "scale", scale);
+                const float half_yaw = rotation[2] * 3.1415926535f / 360.0f;
+                const std::array<float, 4> quat{0.0f, 0.0f, std::sin(half_yaw), std::cos(half_yaw)};
+                std::string load_error;
+                if (!scene_builder_.loadCloudModel(
+                        instance_id, name, asset_id, cached->second, position, quat, scale, load_error))
+                {
+                    LL_WARNS("InRealm") << "Unable to load parcel instance " << instance_id
+                                        << ": " << load_error << LL_ENDL;
+                }
+                else
+                {
+                    scene_builder_.setCloudItemMetadata(
+                        instance_id, json_get_string(object, "ownedItemId"),
+                        json_get_bool(object, "allowCopy", true),
+                        json_get_bool(object, "canModify", true));
+                }
+            }
+            if (builder_updated_callback_) builder_updated_callback_();
+            LL_INFOS("InRealm") << "Loaded " << instances->as_array().size()
+                                << " persisted parcel instance(s)" << LL_ENDL;
+        }
+        catch (const std::exception& e)
+        {
+            LL_WARNS("InRealm") << "Invalid parcel instances JSON: " << e.what() << LL_ENDL;
+        }
+    });
+}
+
 InRealmSlHostBridge::InRealmSlHostBridge() = default;
 
 void InRealmSlHostBridge::initialize(
@@ -470,6 +741,16 @@ void InRealmSlHostBridge::initialize(
     cloud_api_base_ = cloud_api_base;
     gateway_token_ = gateway_token;
     self_avatar_id_ = self_avatar_id;
+    active_parcel_uuid_.clear();
+    viewer_secret_ = gSavedSettings.getString("InRealmViewerSecret");
+    if (avatar_name_conn_.connected()) avatar_name_conn_.disconnect();
+    avatar_name_conn_ = LLAvatarNameCache::get(self_avatar_id_, [this](const LLUUID&, const LLAvatarName& avatar_name) {
+        sl_username_ = avatar_name.getAccountName();
+        LLStringUtil::toLower(sl_username_);
+        LL_INFOS("InRealm") << "Resolved SL username for cloud bridge: " << sl_username_ << LL_ENDL;
+        fetchInventoryAsync();
+        if (!active_parcel_uuid_.empty()) fetchParcelInstancesAsync(active_parcel_uuid_);
+    });
 
     ParcelIsolationConfig cfg = controller_.parcelFilter().config();
     cfg.self_avatar_uuid = self_avatar_id_.asString();
@@ -499,11 +780,14 @@ void InRealmSlHostBridge::initialize(
 void InRealmSlHostBridge::shutdown()
 {
     ++parcel_request_generation_;
+    if (avatar_name_conn_.connected()) avatar_name_conn_.disconnect();
     if (parcel_changed_conn_.connected())
     {
         parcel_changed_conn_.disconnect();
     }
     initialized_ = false;
+    active_parcel_uuid_.clear();
+    sl_username_.clear();
     water_override_active_ = false;
     for (const auto& kv : saved_region_water_heights_)
     {
@@ -521,36 +805,15 @@ void InRealmSlHostBridge::shutdown()
     controller_.waterRenderer().clearAll();
 }
 
-void InRealmSlHostBridge::clearFailedParcelSceneState(const std::string& reason)
-{
-    // A failed multi-asset load must not leave cloud models or vertical/audio
-    // floor metadata from a partially applied scene.
-    scene_builder_.clearCloudModels();
-    controller_.terrainRenderer().clearAll();
-    controller_.waterRenderer().clearAll();
-    {
-        std::lock_guard<std::mutex> lock(floorState().mtx);
-        floorState().layers.clear();
-    }
-    setInRealmGroundBiome(0);
-    controller_.onSceneAssetLoadFailed(reason);
-}
-
 void InRealmSlHostBridge::onAgentParcelChanged()
 {
-    // Invalidate every in-flight request immediately, including transitions to
-    // an unresolved parcel or a parcel without cloud configuration.
-    const uint64_t request_generation = ++parcel_request_generation_;
     LLViewerRegion* region = gAgent.getRegion();
     LLParcel* parcel = LLViewerParcelMgr::getInstance()->getAgentParcel();
     if (!region || !parcel)
     {
+        active_parcel_uuid_.clear();
         scene_builder_.clearCloudModels();
-        {
-            std::lock_guard<std::mutex> lock(floorState().mtx);
-            floorState().layers.clear();
-        }
-        setInRealmGroundBiome(0);
+        if (builder_updated_callback_) builder_updated_callback_();
         controller_.onParcelChanged("", -1, false, "");
         return;
     }
@@ -562,31 +825,13 @@ void InRealmSlHostBridge::onAgentParcelChanged()
 
     const std::string parcel_uuid = parcel->getID().asString();
     const int32_t parcel_local_id = parcel->getLocalID();
-
-    // Do not keep the previous parcel's isolation policy active while the new
-    // parcel's cloud lookup is pending. A changed parcel first falls back to
-    // standard SL; a matching response below will re-enable InRealm.
-    const ParcelIsolationConfig active_cfg = controller_.parcelFilter().config();
-    if (active_cfg.active_parcel_uuid != parcel_uuid ||
-        active_cfg.active_parcel_local_id != parcel_local_id)
-    {
-        scene_builder_.clearCloudModels();
-        {
-            std::lock_guard<std::mutex> lock(floorState().mtx);
-            floorState().layers.clear();
-        }
-        setInRealmGroundBiome(0);
-        controller_.onParcelChanged(parcel_uuid, parcel_local_id, false, "");
-    }
+    active_parcel_uuid_ = parcel_uuid;
+    // Never leave objects from the previous parcel visible while the new parcel sync is pending.
+    scene_builder_.clearCloudModels();
+    if (builder_updated_callback_) builder_updated_callback_();
 
     if (cloud_api_base_.empty())
     {
-        scene_builder_.clearCloudModels();
-        {
-            std::lock_guard<std::mutex> lock(floorState().mtx);
-            floorState().layers.clear();
-        }
-        setInRealmGroundBiome(0);
         controller_.onParcelChanged(parcel_uuid, parcel_local_id, false, "");
         LL_INFOS("InRealm") << "Skipping InRealm scene fetch on parcel " << parcel_local_id
                             << " (" << region_name << "): InRealmCloudApiBase is empty."
@@ -598,11 +843,11 @@ void InRealmSlHostBridge::onAgentParcelChanged()
     // so crossing parcel boundaries inside the same region never flickers or drops water.
 
     const std::string region_corner = corner_ss.str();
+    fetchParcelInstancesAsync(parcel_uuid);
     LLCoros::instance().launch(
         "InRealmRegionScenesCoro",
-        [this, region_name, region_corner, parcel_uuid, parcel_local_id, request_generation]() {
-            this->fetchAndApplyParcelLayersAsync(
-                region_name, region_corner, parcel_uuid, parcel_local_id, request_generation);
+        [this, region_name, region_corner, parcel_uuid, parcel_local_id]() {
+            this->fetchAndApplyParcelLayersAsync(region_name, region_corner, parcel_uuid, parcel_local_id);
         }
     );
 }
@@ -611,9 +856,9 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
     const std::string& region_name,
     const std::string& region_corner,
     const std::string& parcel_uuid,
-    int32_t parcel_local_id,
-    uint64_t req_gen)
+    int32_t parcel_local_id)
 {
+    const uint64_t req_gen = ++parcel_request_generation_;
     std::string api_base = cloud_api_base_;
     while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
     const bool use_gateway_auth = !gateway_token_.empty();
@@ -645,7 +890,7 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
     LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
     if (!status)
     {
-        clearFailedParcelSceneState("Cloud region-scenes request failed (" + status.toString() + ")");
+        controller_.onSceneAssetLoadFailed("Cloud region-scenes request failed (" + status.toString() + ")");
         return;
     }
 
@@ -658,21 +903,16 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
         boost::json::value parsed = boost::json::parse(raw_body);
         if (!parsed.is_object())
         {
-            clearFailedParcelSceneState("Invalid region-scenes JSON: expected object");
+            controller_.onSceneAssetLoadFailed("Invalid region-scenes JSON: expected object");
             return;
         }
         const auto& doc = parsed.as_object();
         const auto* layers_val = doc.if_contains("layers");
 
-        // Remove cloud models from the previous response even when this
-        // parcel has no content.models array.
-        scene_builder_.clearCloudModels();
-
         bool found_matching_parcel = false;
         std::string matched_title;
         bool hide_outside = true;
         std::vector<FloorLayerInfo> new_floor_layers;
-        std::vector<boost::json::object> pending_env_settings;
 
         controller_.terrainRenderer().clearAll();
         controller_.waterRenderer().clearAll();
@@ -706,19 +946,52 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
                     anchor[2] = json_to_float(arr[2], 0.0f);
                 }
 
-                // Keep scene visibility bounds separate from the floor-audio radius.
-                // Offsets are relative to this layer's anchor and default to legacy limits.
+                // Track region-local anchor Z & floor radio stream for vertical culling (+80/-50m) and audio
                 FloorLayerInfo fl;
                 fl.anchor_z_region = anchor[2];
-                fl.min_z_offset = json_get_float(layer, "min_z_offset", -50.0f);
-                fl.max_z_offset = json_get_float(layer, "max_z_offset", 80.0f);
                 fl.layer_radius_z = std::max(json_get_float(layer, "layer_radius_z", 30.0f), 1.0f);
                 fl.audio_stream_url = json_get_string(layer, "audio_stream_url");
                 new_floor_layers.push_back(std::move(fl));
 
+                // Auto-apply persisted shared env_settings so every visitor sees identical sky/ocean/aurora/filter!
                 if (const auto* es = layer.if_contains("env_settings"); es && es->is_object() && !es->as_object().empty())
                 {
-                    pending_env_settings.push_back(es->as_object());
+                    const auto& o = es->as_object();
+                    LiveEnvState& env = liveEnvState();
+                    if (o.if_contains("wave"))            setLiveOceanWaveHeight(json_get_float(o, "wave", 0.48f));
+                    if (o.if_contains("speed"))           setLiveOceanWaveSpeed(json_get_float(o, "speed", 1.05f));
+                    if (o.if_contains("foam"))            setLiveOceanFoamScale(json_get_float(o, "foam", 1.25f));
+                    if (o.if_contains("shore"))           setLiveOceanShoreWidth(json_get_float(o, "shore", 1.0f));
+                    if (o.if_contains("opacity"))         setLiveOceanOpacity(json_get_float(o, "opacity", 0.94f));
+                    if (o.if_contains("reflect"))         setLiveOceanReflectivity(json_get_float(o, "reflect", 0.92f));
+                    if (o.if_contains("water_hue"))       setLiveOceanWaterHue(json_get_float(o, "water_hue", 0.25f));
+                    if (o.if_contains("water_sky_sync"))  setLiveOceanSkySync(json_get_float(o, "water_sky_sync", 0.45f));
+                    if (o.if_contains("glass_sea"))       setLiveOceanGlassSea(json_get_float(o, "glass_sea", 0.0f));
+                    if (o.if_contains("seabed"))          setLiveOceanSeabedEnabled(json_get_float(o, "seabed", 1.0f));
+                    if (o.if_contains("cloud"))           env.cloud_density = std::clamp(json_get_float(o, "cloud", 0.72f), 0.0f, 2.5f);
+                    if (o.if_contains("sun"))             env.sun_elev = std::clamp(json_get_float(o, "sun", 0.62f), -0.30f, 0.98f);
+                    if (o.if_contains("sun_azim"))        env.sun_azim_deg = std::clamp(json_get_float(o, "sun_azim", 38.0f), 0.0f, 360.0f);
+                    if (o.if_contains("moon_elev"))       env.moon_elev = std::clamp(json_get_float(o, "moon_elev", 0.42f), 0.05f, 0.92f);
+                    if (o.if_contains("moon_azim"))       env.moon_azim_deg = std::clamp(json_get_float(o, "moon_azim", 48.0f), 0.0f, 360.0f);
+                    if (o.if_contains("moon"))            env.moon_phase = std::clamp(json_get_float(o, "moon", 0.50f), 0.0f, 1.0f);
+                    if (o.if_contains("stars"))           env.star_density = std::clamp(json_get_float(o, "stars", 0.85f), 0.0f, 2.0f);
+                    if (o.if_contains("aurora"))          env.aurora_intensity = std::clamp(json_get_float(o, "aurora", 0.0f), 0.0f, 1.5f);
+                    if (o.if_contains("filter_strength")) env.filter_strength = std::clamp(json_get_float(o, "filter_strength", 0.78f), 0.0f, 1.0f);
+                    if (o.if_contains("weather_mode"))    env.weather_mode = json_get_int(o, "weather_mode", 0);
+                    if (o.if_contains("filter_mode"))     env.world_filter_mode = json_get_int(o, "filter_mode", -1);
+                    if (const auto* z = o.if_contains("zenith_rgb"); z && z->is_array() && z->as_array().size() == 3)
+                    {
+                        for (int i = 0; i < 3; ++i) env.zenith_rgb[i] = json_to_float(z->as_array()[i], env.zenith_rgb[i]);
+                    }
+                    if (const auto* h = o.if_contains("horizon_rgb"); h && h->is_array() && h->as_array().size() == 3)
+                    {
+                        for (int i = 0; i < 3; ++i) env.horizon_rgb[i] = json_to_float(h->as_array()[i], env.horizon_rgb[i]);
+                    }
+                    if (const auto* s = o.if_contains("sun_rgb"); s && s->is_array() && s->as_array().size() == 3)
+                    {
+                        for (int i = 0; i < 3; ++i) env.sun_rgb[i] = json_to_float(s->as_array()[i], env.sun_rgb[i]);
+                    }
+                    syncEnvToOcean();
                 }
 
                 // Convert region-local anchor coordinates into Viewer Agent render space
@@ -747,7 +1020,7 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
                         assets_str,
                         load_err))
                 {
-                    clearFailedParcelSceneState(load_err);
+                    controller_.onSceneAssetLoadFailed(load_err);
                     return;
                 }
                 else
@@ -806,48 +1079,6 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
                     }
                 }
             }
-        }
-
-        // Commit shared environment only after every matching layer's assets
-        // have loaded successfully. A failed download must not leave half-applied
-        // InRealm sky/ocean settings behind.
-        for (const auto& o : pending_env_settings)
-        {
-            LiveEnvState& env = liveEnvState();
-            if (o.if_contains("wave"))            setLiveOceanWaveHeight(json_get_float(o, "wave", 0.48f));
-            if (o.if_contains("speed"))           setLiveOceanWaveSpeed(json_get_float(o, "speed", 1.05f));
-            if (o.if_contains("foam"))            setLiveOceanFoamScale(json_get_float(o, "foam", 1.25f));
-            if (o.if_contains("shore"))           setLiveOceanShoreWidth(json_get_float(o, "shore", 1.0f));
-            if (o.if_contains("opacity"))         setLiveOceanOpacity(json_get_float(o, "opacity", 0.94f));
-            if (o.if_contains("reflect"))         setLiveOceanReflectivity(json_get_float(o, "reflect", 0.92f));
-            if (o.if_contains("water_hue"))       setLiveOceanWaterHue(json_get_float(o, "water_hue", 0.25f));
-            if (o.if_contains("water_sky_sync"))  setLiveOceanSkySync(json_get_float(o, "water_sky_sync", 0.45f));
-            if (o.if_contains("glass_sea"))       setLiveOceanGlassSea(json_get_float(o, "glass_sea", 0.0f));
-            if (o.if_contains("seabed"))          setLiveOceanSeabedEnabled(json_get_float(o, "seabed", 1.0f));
-            if (o.if_contains("cloud"))           env.cloud_density = std::clamp(json_get_float(o, "cloud", 0.72f), 0.0f, 2.5f);
-            if (o.if_contains("sun"))             env.sun_elev = std::clamp(json_get_float(o, "sun", 0.62f), -0.30f, 0.98f);
-            if (o.if_contains("sun_azim"))        env.sun_azim_deg = std::clamp(json_get_float(o, "sun_azim", 38.0f), 0.0f, 360.0f);
-            if (o.if_contains("moon_elev"))       env.moon_elev = std::clamp(json_get_float(o, "moon_elev", 0.42f), 0.05f, 0.92f);
-            if (o.if_contains("moon_azim"))       env.moon_azim_deg = std::clamp(json_get_float(o, "moon_azim", 48.0f), 0.0f, 360.0f);
-            if (o.if_contains("moon"))            env.moon_phase = std::clamp(json_get_float(o, "moon", 0.50f), 0.0f, 1.0f);
-            if (o.if_contains("stars"))           env.star_density = std::clamp(json_get_float(o, "stars", 0.85f), 0.0f, 2.0f);
-            if (o.if_contains("aurora"))          env.aurora_intensity = std::clamp(json_get_float(o, "aurora", 0.0f), 0.0f, 1.5f);
-            if (o.if_contains("filter_strength")) env.filter_strength = std::clamp(json_get_float(o, "filter_strength", 0.78f), 0.0f, 1.0f);
-            if (o.if_contains("weather_mode"))    env.weather_mode = json_get_int(o, "weather_mode", 0);
-            if (o.if_contains("filter_mode"))     env.world_filter_mode = json_get_int(o, "filter_mode", -1);
-            if (const auto* z = o.if_contains("zenith_rgb"); z && z->is_array() && z->as_array().size() == 3)
-            {
-                for (int i = 0; i < 3; ++i) env.zenith_rgb[i] = json_to_float(z->as_array()[i], env.zenith_rgb[i]);
-            }
-            if (const auto* h = o.if_contains("horizon_rgb"); h && h->is_array() && h->as_array().size() == 3)
-            {
-                for (int i = 0; i < 3; ++i) env.horizon_rgb[i] = json_to_float(h->as_array()[i], env.horizon_rgb[i]);
-            }
-            if (const auto* s = o.if_contains("sun_rgb"); s && s->is_array() && s->as_array().size() == 3)
-            {
-                for (int i = 0; i < 3; ++i) env.sun_rgb[i] = json_to_float(s->as_array()[i], env.sun_rgb[i]);
-            }
-            syncEnvToOcean();
         }
 
         {
@@ -957,7 +1188,7 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
     }
     catch (const std::exception& ex)
     {
-        clearFailedParcelSceneState(std::string("Invalid region-scenes JSON: ") + ex.what());
+        controller_.onSceneAssetLoadFailed(std::string("Invalid region-scenes JSON: ") + ex.what());
     }
 }
 
@@ -1088,8 +1319,7 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
             const auto& content_obj = content_val->as_object();
             if (const auto* models_val = content_obj.if_contains("models"); models_val && models_val->is_array())
             {
-                // Cloud models were cleared once before processing the response;
-                // preserve models from earlier layers in this same parcel response.
+                scene_builder_.clearCloudModels();
                 for (const auto& m_val : models_val->as_array())
                 {
                     if (!m_val.is_object()) continue;
@@ -1146,27 +1376,18 @@ bool InRealmSlHostBridge::shouldRenderObject(const LLViewerObject* obj) const
         return true;
     }
 
-    const bool is_hud_attachment = obj->isHUDAttachment();
-
-    // Worn objects and HUDs inherit the owning avatar's privacy state.
-    // Local avatar attachments/HUD remain visible; remote ones cannot bypass
-    // avatar parcel/vertical filtering by being culled as independent objects.
-    LLViewerObject* root = obj->getRootEdit();
-    if (root && root->isAvatar())
+    const bool is_hud_or_attachment = obj->isHUDAttachment() || obj->isAttachment();
+    std::string owner_uuid;
+    if (obj->mDrawable != nullptr && obj->getRootEdit() &&
+        obj->getRootEdit()->isAvatar() &&
+        static_cast<LLVOAvatar*>(obj->getRootEdit())->isSelf())
     {
-        LLVOAvatar* owner_avatar = static_cast<LLVOAvatar*>(root);
-        if (owner_avatar->isSelf())
-        {
-            return true;
-        }
-        if (is_hud_attachment || obj->isAttachment())
-        {
-            return shouldRenderAvatar(owner_avatar);
-        }
+        owner_uuid = self_avatar_id_.asString();
+        return true;
     }
 
-    // Vertical point culling uses the active layer's configured visual band.
-    if (!is_hud_attachment && !isRegionZWithinVerticalBand(obj->getPositionRegion().mV[VZ]))
+    // Vertical band culling: hide objects >80m above or >50m below active scene anchor_z
+    if (!is_hud_or_attachment && !isRegionZWithinVerticalBand(obj->getPositionRegion().mV[VZ]))
     {
         return false;
     }
@@ -1184,7 +1405,7 @@ bool InRealmSlHostBridge::shouldRenderObject(const LLViewerObject* obj) const
         owner_uuid,
         obj_parcel_local_id,
         "",
-        is_hud_attachment
+        is_hud_or_attachment
     );
 }
 
@@ -1200,67 +1421,25 @@ bool InRealmSlHostBridge::shouldRenderObjectBoundsAgent(const LLVector3& min_age
     LLParcel* agent_parcel = LLViewerParcelMgr::getInstance()->getAgentParcel();
     if (!region || !agent_parcel)
     {
-        // Fail closed while parcel identity/bounds are unavailable. InRealm's
-        // privacy filter must not briefly expose native SL content during
-        // region crossing or parcel-state initialization.
-        return false;
-    }
-
-    const LLVector3 rmin = region->getPosRegionFromAgent(min_agent);
-    const LLVector3 rmax = region->getPosRegionFromAgent(max_agent);
-    if (!isRegionZRangeWithinVerticalBand(rmin.mV[VZ], rmax.mV[VZ]))
-    {
-        return false;
-    }
-    const LLVector3& pmin = agent_parcel->getAABBMin();
-    const LLVector3& pmax = agent_parcel->getAABBMax();
-
-    const float obj_min_x = llmin(rmin.mV[VX], rmax.mV[VX]);
-    const float obj_max_x = llmax(rmin.mV[VX], rmax.mV[VX]);
-    const float obj_min_y = llmin(rmin.mV[VY], rmax.mV[VY]);
-    const float obj_max_y = llmax(rmin.mV[VY], rmax.mV[VY]);
-
-    // Do not reveal a sliver of a prim that crosses the parcel boundary.
-    // The complete horizontal AABB must remain inside the agent's parcel.
-    return (obj_min_x >= pmin.mV[VX] && obj_max_x <= pmax.mV[VX] &&
-            obj_min_y >= pmin.mV[VY] && obj_max_y <= pmax.mV[VY]);
-}
-
-
-bool InRealmSlHostBridge::shouldRenderAvatarBoundsAgent(const LLVector3& min_agent, const LLVector3& max_agent) const
-{
-    if (controller_.mode() != ViewerRenderMode::InRealmParcelMode ||
-        !controller_.parcelFilter().config().hide_outside_avatars)
-    {
         return true;
     }
 
-    LLViewerRegion* region = gAgent.getRegion();
-    LLParcel* agent_parcel = LLViewerParcelMgr::getInstance()->getAgentParcel();
-    if (!region || !agent_parcel)
-    {
-        // Keep remote avatars hidden until the active parcel is known.
-        return false;
-    }
-
     const LLVector3 rmin = region->getPosRegionFromAgent(min_agent);
     const LLVector3 rmax = region->getPosRegionFromAgent(max_agent);
     if (!isRegionZRangeWithinVerticalBand(rmin.mV[VZ], rmax.mV[VZ]))
     {
         return false;
     }
-
     const LLVector3& pmin = agent_parcel->getAABBMin();
     const LLVector3& pmax = agent_parcel->getAABBMax();
+
     const float obj_min_x = llmin(rmin.mV[VX], rmax.mV[VX]);
     const float obj_max_x = llmax(rmin.mV[VX], rmax.mV[VX]);
     const float obj_min_y = llmin(rmin.mV[VY], rmax.mV[VY]);
     const float obj_max_y = llmax(rmin.mV[VY], rmax.mV[VY]);
 
-    // Hide the entire avatar if any part of its animated spatial bounds
-    // crosses the parcel or configured vertical privacy boundary.
-    return (obj_min_x >= pmin.mV[VX] && obj_max_x <= pmax.mV[VX] &&
-            obj_min_y >= pmin.mV[VY] && obj_max_y <= pmax.mV[VY]);
+    return (obj_max_x >= pmin.mV[VX] && obj_min_x <= pmax.mV[VX] &&
+            obj_max_y >= pmin.mV[VY] && obj_min_y <= pmax.mV[VY]);
 }
 
 bool InRealmSlHostBridge::shouldRenderAvatar(const LLVOAvatar* avatar) const
@@ -1275,7 +1454,7 @@ bool InRealmSlHostBridge::shouldRenderAvatar(const LLVOAvatar* avatar) const
         return true;
     }
 
-    // Vertical point culling uses the active layer's configured visual band.
+    // Vertical band culling: hide avatars >80m above or >50m below active scene anchor_z
     if (LLViewerRegion* region = gAgent.getRegion())
     {
         const float av_z_region = region->getPosRegionFromGlobal(avatar->getPositionGlobal()).mV[VZ];
@@ -1911,6 +2090,216 @@ void InRealmSlHostBridge::renderPostAlphaPass(double elapsed_seconds, const LLVe
     renderWeatherParticles(elapsed_seconds, camera_pos_agent);
 }
 
+
+void InRealmSlHostBridge::copyParcelInstanceAsync(
+    const std::string& source_instance_id,
+    const std::string& local_item_id,
+    const std::array<float, 3>& offset)
+{
+    if (active_parcel_uuid_.empty() || source_instance_id.empty() || local_item_id.empty())
+    {
+        scene_builder_.removeItemById(local_item_id);
+        if (builder_updated_callback_) builder_updated_callback_();
+        return;
+    }
+    const auto identity_headers = buildSlIdentityHeaders();
+    if (identity_headers.empty())
+    {
+        scene_builder_.removeItemById(local_item_id);
+        if (builder_updated_callback_) builder_updated_callback_();
+        return;
+    }
+    std::string api_base = cloud_api_base_;
+    while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
+    const std::string parcel_uuid = active_parcel_uuid_;
+    LLCoros::instance().launch("InRealmCopyParcelInstanceCoro",
+        [this, api_base, parcel_uuid, source_instance_id, local_item_id, offset, identity_headers]() {
+            auto options = std::make_shared<LLCore::HttpOptions>();
+            options->setFollowRedirects(false);
+            auto headers = std::make_shared<LLCore::HttpHeaders>();
+            for (const auto& entry : identity_headers) headers->append(entry.first, entry.second);
+            headers->append("Content-Type", "application/json");
+            headers->append("Accept", "application/json");
+            boost::json::object payload;
+            payload["offset"] = boost::json::array{offset[0], offset[1], offset[2]};
+            const std::string body_text = boost::json::serialize(payload);
+            auto body = std::make_shared<LLCore::BufferArray>();
+            body->append(body_text.data(), body_text.size());
+            auto request = std::make_shared<LLCore::HttpRequest>();
+            auto adapter = std::make_shared<LLCoreHttpUtil::HttpCoroutineAdapter>(
+                "InRealmCopyParcelInstance", LLCore::HttpRequest::DEFAULT_POLICY_ID);
+            LLSD result = adapter->postRawAndSuspend(
+                request,
+                api_base + "/api/v1/inrealm/parcels/" + parcel_uuid + "/instances/" + source_instance_id + "/copy",
+                body, options, headers);
+            LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
+            LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
+            if (!status)
+            {
+                scene_builder_.removeItemById(local_item_id);
+                if (builder_updated_callback_) builder_updated_callback_();
+                LL_WARNS("InRealm") << "Persisting parcel copy failed: " << status.toString() << LL_ENDL;
+                return;
+            }
+            const LLSD::Binary& raw = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS_RAW].asBinary();
+            try
+            {
+                const auto parsed = boost::json::parse(std::string(reinterpret_cast<const char*>(raw.data()), raw.size()));
+                const auto* instance = parsed.is_object() ? parsed.as_object().if_contains("instance") : nullptr;
+                const std::string cloud_id = instance && instance->is_object()
+                    ? json_get_string(instance->as_object(), "id") : "";
+                if (cloud_id.empty())
+                {
+                    scene_builder_.removeItemById(local_item_id);
+                    if (builder_updated_callback_) builder_updated_callback_();
+                    LL_WARNS("InRealm") << "Copy response did not contain persisted instance id" << LL_ENDL;
+                    return;
+                }
+                scene_builder_.setCloudInstanceId(local_item_id, cloud_id);
+                if (builder_updated_callback_) builder_updated_callback_();
+            }
+            catch (const std::exception& e)
+            {
+                scene_builder_.removeItemById(local_item_id);
+                if (builder_updated_callback_) builder_updated_callback_();
+                LL_WARNS("InRealm") << "Invalid parcel copy response: " << e.what() << LL_ENDL;
+            }
+        });
+}
+
+void InRealmSlHostBridge::updateParcelInstanceAsync(const SceneBuilderItem& item)
+{
+    if (active_parcel_uuid_.empty() || item.cloud_instance_id.empty() || !item.can_modify) return;
+    const auto identity_headers = buildSlIdentityHeaders();
+    if (identity_headers.empty()) return;
+    std::string api_base = cloud_api_base_;
+    while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
+    const std::string parcel_uuid = active_parcel_uuid_;
+    LLCoros::instance().launch("InRealmUpdateParcelInstanceCoro",
+        [this, api_base, parcel_uuid, item, identity_headers]() {
+            auto options = std::make_shared<LLCore::HttpOptions>();
+            options->setFollowRedirects(false);
+            auto headers = std::make_shared<LLCore::HttpHeaders>();
+            for (const auto& entry : identity_headers) headers->append(entry.first, entry.second);
+            headers->append("Content-Type", "application/json");
+            headers->append("Accept", "application/json");
+            boost::json::object payload;
+            payload["position"] = boost::json::array{item.position[0], item.position[1], item.position[2]};
+            payload["rotation"] = boost::json::array{item.rotation_deg[0], item.rotation_deg[1], item.rotation_deg[2]};
+            payload["scale"] = boost::json::array{item.scale[0], item.scale[1], item.scale[2]};
+            const std::string body_text = boost::json::serialize(payload);
+            auto body = std::make_shared<LLCore::BufferArray>();
+            body->append(body_text.data(), body_text.size());
+            auto request = std::make_shared<LLCore::HttpRequest>();
+            auto adapter = std::make_shared<LLCoreHttpUtil::HttpCoroutineAdapter>(
+                "InRealmUpdateParcelInstance", LLCore::HttpRequest::DEFAULT_POLICY_ID);
+            LLSD result = adapter->postRawAndSuspend(
+                request,
+                api_base + "/api/v1/inrealm/parcels/" + parcel_uuid + "/instances/" + item.cloud_instance_id + "/transform",
+                body, options, headers);
+            LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
+            LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
+            if (!status)
+            {
+                LL_WARNS("InRealm") << "Persisting parcel transform failed for " << item.cloud_instance_id
+                                    << ": " << status.toString() << LL_ENDL;
+            }
+        });
+}
+
+void InRealmSlHostBridge::deleteParcelInstanceAsync(
+    const std::string& local_item_id,
+    const std::string& cloud_instance_id)
+{
+    if (active_parcel_uuid_.empty() || cloud_instance_id.empty()) return;
+    const auto identity_headers = buildSlIdentityHeaders();
+    if (identity_headers.empty()) return;
+    std::string api_base = cloud_api_base_;
+    while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
+    const std::string parcel_uuid = active_parcel_uuid_;
+    LLCoros::instance().launch("InRealmDeleteParcelInstanceCoro",
+        [this, api_base, parcel_uuid, local_item_id, cloud_instance_id, identity_headers]() {
+            auto options = std::make_shared<LLCore::HttpOptions>();
+            options->setFollowRedirects(false);
+            auto headers = std::make_shared<LLCore::HttpHeaders>();
+            for (const auto& entry : identity_headers) headers->append(entry.first, entry.second);
+            auto adapter = std::make_shared<LLCoreHttpUtil::HttpCoroutineAdapter>(
+                "InRealmDeleteParcelInstance", LLCore::HttpRequest::DEFAULT_POLICY_ID);
+            auto request = std::make_shared<LLCore::HttpRequest>();
+            LLSD result = adapter->deleteAndSuspend(
+                request,
+                api_base + "/api/v1/inrealm/parcels/" + parcel_uuid + "/instances/" + cloud_instance_id,
+                options, headers);
+            LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
+            LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
+            if (!status)
+            {
+                if (builder_updated_callback_) builder_updated_callback_();
+                LL_WARNS("InRealm") << "Deleting parcel instance failed: " << status.toString() << LL_ENDL;
+                return;
+            }
+            scene_builder_.removeItemById(local_item_id);
+            if (builder_updated_callback_) builder_updated_callback_();
+        });
+}
+
+
+std::vector<InRealmInventoryEntry> InRealmSlHostBridge::inventorySnapshot() const
+{
+    std::lock_guard<std::mutex> lock(inventory_mtx_);
+    return inventory_items_;
+}
+
+void InRealmSlHostBridge::rezInventoryItemAsync(
+    const std::string& inventory_item_id,
+    const std::array<float, 3>& world_position)
+{
+    if (active_parcel_uuid_.empty() || inventory_item_id.empty()) return;
+    const auto identity_headers = buildSlIdentityHeaders();
+    if (identity_headers.empty()) return;
+    std::string api_base = cloud_api_base_;
+    while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
+    const std::string parcel_uuid = active_parcel_uuid_;
+    const auto anchor = scene_builder_.anchorPosition();
+    const std::array<float, 3> local_position{
+        world_position[0] - anchor[0],
+        world_position[1] - anchor[1],
+        world_position[2] - anchor[2]
+    };
+    LLCoros::instance().launch("InRealmRezInventoryItemCoro",
+        [this, api_base, parcel_uuid, inventory_item_id, local_position, identity_headers]() {
+            auto options = std::make_shared<LLCore::HttpOptions>();
+            options->setFollowRedirects(false);
+            auto headers = std::make_shared<LLCore::HttpHeaders>();
+            for (const auto& entry : identity_headers) headers->append(entry.first, entry.second);
+            headers->append("Content-Type", "application/json");
+            headers->append("Accept", "application/json");
+            boost::json::object payload;
+            payload["inventory_item_id"] = inventory_item_id;
+            payload["position"] = boost::json::array{local_position[0], local_position[1], local_position[2]};
+            payload["rotation"] = boost::json::array{0.0, 0.0, 0.0};
+            payload["scale"] = boost::json::array{1.0, 1.0, 1.0};
+            const std::string body_text = boost::json::serialize(payload);
+            auto body = std::make_shared<LLCore::BufferArray>();
+            body->append(body_text.data(), body_text.size());
+            auto request = std::make_shared<LLCore::HttpRequest>();
+            auto adapter = std::make_shared<LLCoreHttpUtil::HttpCoroutineAdapter>(
+                "InRealmRezInventoryItem", LLCore::HttpRequest::DEFAULT_POLICY_ID);
+            LLSD result = adapter->postRawAndSuspend(
+                request, api_base + "/api/v1/inrealm/parcels/" + parcel_uuid + "/instances",
+                body, options, headers);
+            LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
+            LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
+            if (!status)
+            {
+                LL_WARNS("InRealm") << "Rez from InRealm Inventory failed: " << status.toString() << LL_ENDL;
+                return;
+            }
+            fetchParcelInstancesAsync(parcel_uuid);
+            fetchInventoryAsync();
+        });
+}
+
 void InRealmSlHostBridge::exitToStandardSlManually()
 {
     controller_.exitToStandardSlManually();
@@ -1925,9 +2314,11 @@ void InRealmSlHostBridge::toggleModeManually()
 {
     const std::string live_api = gSavedSettings.getString("InRealmCloudApiBase");
     const std::string live_token = gSavedSettings.getString("InRealmGatewayToken");
-    const bool config_changed = (live_api != cloud_api_base_) || (live_token != gateway_token_);
+    const std::string live_viewer_secret = gSavedSettings.getString("InRealmViewerSecret");
+    const bool config_changed = (live_api != cloud_api_base_) || (live_token != gateway_token_) || (live_viewer_secret != viewer_secret_);
     cloud_api_base_ = live_api;
     gateway_token_ = live_token;
+    viewer_secret_ = live_viewer_secret;
 
     LL_INFOS("InRealm") << "toggleModeManually called: mode=" << static_cast<int>(controller_.mode())
                         << " has_scene=" << controller_.parcelHasInRealmScene()
@@ -2013,12 +2404,6 @@ bool InRealmSlHostBridge::handleChatCommand(const std::string& utf8_text, int32_
         iss >> verb;
         std::string lower_verb = verb;
         LLStringUtil::toLower(lower_verb);
-
-        if (lower_verb == "builder" || lower_verb == "scene_builder")
-        {
-            LLFloaterReg::toggleInstance("inrealm_scene_builder");
-            return true;
-        }
 
         float val = 0.0f;
         if (lower_verb == "wave" || verb == "波浪")
