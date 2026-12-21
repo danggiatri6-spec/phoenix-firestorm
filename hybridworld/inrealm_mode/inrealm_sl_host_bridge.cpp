@@ -519,6 +519,7 @@ std::vector<std::pair<std::string, std::string>> InRealmSlHostBridge::buildSlIde
 
 void InRealmSlHostBridge::fetchInventoryAsync()
 {
+    const uint64_t request_generation = ++inventory_request_generation_;
     if (cloud_api_base_.empty() || self_avatar_id_.isNull() || sl_username_.empty())
     {
         return;
@@ -533,7 +534,12 @@ void InRealmSlHostBridge::fetchInventoryAsync()
     }
     const std::string requested_avatar_uuid = self_avatar_id_.asString();
 
-    LLCoros::instance().launch("InRealmInventoryCoro", [this, api_base, identity_headers, requested_avatar_uuid]() {
+    LLCoros::instance().launch("InRealmInventoryCoro", [this, api_base, identity_headers, requested_avatar_uuid, request_generation]() {
+        if (!initialized_ || inventory_request_generation_ != request_generation ||
+            self_avatar_id_.asString() != requested_avatar_uuid)
+        {
+            return;
+        }
         auto options = std::make_shared<LLCore::HttpOptions>();
         options->setFollowRedirects(false);
         auto headers = std::make_shared<LLCore::HttpHeaders>();
@@ -595,7 +601,12 @@ void InRealmSlHostBridge::fetchInventoryAsync()
                     if (!entry.id.empty() && !entry.asset_url.empty()) inventory.push_back(std::move(entry));
                 }
             }
-            if (self_avatar_id_.asString() != requested_avatar_uuid) return;
+            // Discard responses superseded by a later refresh, logout, or reinitialization.
+            if (!initialized_ || inventory_request_generation_ != request_generation ||
+                self_avatar_id_.asString() != requested_avatar_uuid)
+            {
+                return;
+            }
             {
                 std::lock_guard<std::mutex> lock(inventory_mtx_);
                 inventory_items_ = std::move(inventory);
@@ -786,6 +797,7 @@ void InRealmSlHostBridge::initialize(
 
 void InRealmSlHostBridge::shutdown()
 {
+    ++inventory_request_generation_;
     ++parcel_request_generation_;
     ++parcel_instances_request_generation_;
     if (avatar_name_conn_.connected()) avatar_name_conn_.disconnect();
