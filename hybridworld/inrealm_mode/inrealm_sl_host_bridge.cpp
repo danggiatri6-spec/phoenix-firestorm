@@ -764,13 +764,23 @@ void InRealmSlHostBridge::initialize(
     const std::string& gateway_token,
     const LLUUID& self_avatar_id)
 {
+    // Invalidate callbacks/coroutines from a previous identity or prior initialization.
+    ++inventory_request_generation_;
+    ++parcel_request_generation_;
+    ++parcel_instances_request_generation_;
     cloud_api_base_ = cloud_api_base;
     gateway_token_ = gateway_token;
     self_avatar_id_ = self_avatar_id;
     active_parcel_uuid_.clear();
+    sl_username_.clear();
     viewer_secret_ = gSavedSettings.getString("InRealmViewerSecret");
     if (avatar_name_conn_.connected()) avatar_name_conn_.disconnect();
-    avatar_name_conn_ = LLAvatarNameCache::get(self_avatar_id_, [this](const LLUUID&, const LLAvatarName& avatar_name) {
+    const LLUUID requested_avatar_id = self_avatar_id_;
+    avatar_name_conn_ = LLAvatarNameCache::get(requested_avatar_id, [this, requested_avatar_id](const LLUUID&, const LLAvatarName& avatar_name) {
+        if (!initialized_ || self_avatar_id_ != requested_avatar_id)
+        {
+            return;
+        }
         sl_username_ = avatar_name.getAccountName();
         LLStringUtil::toLower(sl_username_);
         LL_INFOS("InRealm") << "Resolved SL username for cloud bridge: " << sl_username_ << LL_ENDL;
