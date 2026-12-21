@@ -29,8 +29,7 @@ bool isValidGrantUrl(const std::string& value)
         LLURI uri(value);
         const std::string host = uri.hostName();
         if (uri.scheme() != "https" || host.empty() ||
-            !uri.userName().empty() || !uri.password().empty() ||
-            !uri.query().empty() && uri.path().empty())
+            !uri.userName().empty() || !uri.password().empty())
         {
             return false;
         }
@@ -150,12 +149,6 @@ bool InRealmAssetLoader::decodeHeightmapPng(
         out_error = "Heightmap PNG is empty or exceeds the 16 MiB limit";
         return false;
     }
-    if (png_bytes.empty() || png_bytes.size() > kMaxPngBytes ||
-        png_bytes.size() > static_cast<size_t>(std::numeric_limits<S32>::max()))
-    {
-        out_error = "Splatmap PNG is empty or exceeds the 16 MiB limit";
-        return false;
-    }
     LLPointer<LLImagePNG> png = new LLImagePNG();
     const S32 png_size = static_cast<S32>(png_bytes.size());
     U8* png_buf = png->allocateData(png_size);
@@ -204,6 +197,12 @@ bool InRealmAssetLoader::decodeSplatmapPng(
     std::vector<std::array<float, 3>>& out_weights,
     std::string& out_error)
 {
+    if (png_bytes.empty() || png_bytes.size() > kMaxPngBytes ||
+        png_bytes.size() > static_cast<size_t>(std::numeric_limits<S32>::max()))
+    {
+        out_error = "Splatmap PNG is empty or exceeds the 16 MiB limit";
+        return false;
+    }
     LLPointer<LLImagePNG> png = new LLImagePNG();
     const S32 png_size = static_cast<S32>(png_bytes.size());
     U8* png_buf = png->allocateData(png_size);
