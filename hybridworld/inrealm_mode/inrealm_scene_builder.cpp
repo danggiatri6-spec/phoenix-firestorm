@@ -687,11 +687,29 @@ bool InRealmSceneBuilder::validateCloudModelBytes(
                 out_error = "GLB primitive references an invalid material";
                 return false;
             }
+            if (primitive.indices < -1)
+            {
+                out_error = "GLB primitive has an invalid index accessor";
+                return false;
+            }
             for (const auto& attribute : primitive.attributes)
             {
                 if (attribute.second < 0 || attribute.second >= static_cast<int>(model.accessors.size()))
                 {
                     out_error = "GLB primitive references an invalid vertex accessor";
+                    return false;
+                }
+                const auto& accessor = model.accessors[attribute.second];
+                if (attribute.first == "NORMAL" &&
+                    (accessor.componentType != TINYGLTF_COMPONENT_TYPE_FLOAT || accessor.type != TINYGLTF_TYPE_VEC3))
+                {
+                    out_error = "GLB NORMAL accessor must be FLOAT VEC3";
+                    return false;
+                }
+                if (attribute.first == "TEXCOORD_0" &&
+                    (accessor.componentType != TINYGLTF_COMPONENT_TYPE_FLOAT || accessor.type != TINYGLTF_TYPE_VEC2))
+                {
+                    out_error = "GLB TEXCOORD_0 accessor must be FLOAT VEC2";
                     return false;
                 }
             }
