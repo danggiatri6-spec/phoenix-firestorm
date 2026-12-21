@@ -87,6 +87,8 @@ endif ()
 
 set(viewer_SOURCE_FILES
 # <Add FS includes below this line>
+    inrealm/llinrealmstate.cpp
+    inrealm/llinrealmsessionowner.cpp
     alfloaterregiontracker.cpp
     animationexplorer.cpp
     ao.cpp
@@ -953,6 +955,8 @@ set(viewer_HEADER_FILES
     ViewerInstall.cmake
 
 # <Add FS includes below this line>
+    inrealm/llinrealmstate.h
+    inrealm/llinrealmsessionowner.h
     alfloaterregiontracker.h
     animationexplorer.h
     ao.h
