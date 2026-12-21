@@ -922,16 +922,11 @@ void InRealmSceneBuilder::saveAndPublishSceneAsync(
         }
 
         // 3. POST /api/v1/scenes/{id}/revisions
-        // The manifest was snapshotted before coroutine launch; patch in the
-        // server-assigned scene id without dereferencing the builder instance.
-        std::string revision_manifest = manifest_str;
-        const std::string pending_id = "\"scene_id\":\"pending\"";
-        const std::string assigned_id = "\"scene_id\":\"" + scene_id + "\"";
-        const auto scene_id_pos = revision_manifest.find(pending_id);
-        if (scene_id_pos != std::string::npos)
-        {
-            revision_manifest.replace(scene_id_pos, pending_id.size(), assigned_id);
-        }
+        // The manifest was snapshotted before coroutine launch; patch the
+        // scene object's id without dereferencing the builder instance.
+        boost::json::value revision_value = boost::json::parse(manifest_str);
+        revision_value.as_object().at("scene").as_object()["id"] = scene_id;
+        const std::string revision_manifest = boost::json::serialize(revision_value);
         std::string rev_body = "{\"manifest\":" + revision_manifest + "}";
         LLCore::BufferArray::ptr_t buf3(new LLCore::BufferArray());
         buf3->append(rev_body.data(), rev_body.size());
