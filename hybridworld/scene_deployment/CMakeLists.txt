@@ -28,3 +28,4 @@ target_link_libraries(hybridworld_scene_deployment
 )
 
 target_compile_features(hybridworld_scene_deployment PUBLIC cxx_std_20)
+target_compile_options(hybridworld_scene_deployment PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
