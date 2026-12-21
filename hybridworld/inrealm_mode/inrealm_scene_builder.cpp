@@ -556,12 +556,15 @@ bool InRealmSceneBuilder::attachGlbToSelected(const std::string& file_path, std:
         return false;
     }
     const std::string key = "local:" + file_path;
-    glbState().pending_models[key] = std::move(model);
-
     std::lock_guard<std::mutex> lk(mtx_);
     if (selected_index_ < 0 || selected_index_ >= static_cast<int>(items_.size())) {
         out_error = "No item selected";
         return false;
+    }
+    {
+        auto& st = glbState();
+        std::lock_guard<std::mutex> render_state_lock(st.mutex);
+        st.pending_models[key] = std::move(model);
     }
     items_[selected_index_].local_glb_path = file_path;
     items_[selected_index_].model_key = key;
