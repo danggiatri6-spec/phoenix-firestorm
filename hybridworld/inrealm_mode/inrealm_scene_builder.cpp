@@ -429,18 +429,17 @@ bool InRealmSceneBuilder::loadCloudModel(
     }
 
     const std::string key = "cloud:" + id + ":" + cloud_asset_path;
-    {
-        auto& st = glbState();
-        std::lock_guard<std::mutex> render_state_lock(st.mutex);
-        st.pending_models[key] = std::move(model);
-    }
-
     float yaw_rad = std::atan2(
         2.0f * (quat_xyzw[3] * quat_xyzw[2] + quat_xyzw[0] * quat_xyzw[1]),
         1.0f - 2.0f * (quat_xyzw[1] * quat_xyzw[1] + quat_xyzw[2] * quat_xyzw[2])
     );
 
+    // Keep model publication and item registration atomic with respect to
+    // clearCloudModels(). All paths that need both locks acquire mtx_ first.
     std::lock_guard<std::mutex> lk(mtx_);
+    auto& st = glbState();
+    std::lock_guard<std::mutex> render_state_lock(st.mutex);
+    st.pending_models[key] = std::move(model);
     SceneBuilderItem item;
     item.id = id;
     item.name = name.empty() ? id : name;
@@ -508,13 +507,12 @@ int InRealmSceneBuilder::addLocalGlb(const std::string& file_path, const std::ar
     }
 
     const std::string key = "local:" + file_path;
-    {
-        auto& st = glbState();
-        std::lock_guard<std::mutex> render_state_lock(st.mutex);
-        st.pending_models[key] = std::move(model);
-    }
-
+    // Publish the model and its scene item under the same lock order used
+    // by clearCloudModels(), preventing stale items after a parcel reset.
     std::lock_guard<std::mutex> lk(mtx_);
+    auto& st = glbState();
+    std::lock_guard<std::mutex> render_state_lock(st.mutex);
+    st.pending_models[key] = std::move(model);
     SceneBuilderItem item;
     item.id = "obj_" + std::to_string(next_id_++);
     item.name = std::filesystem::path(file_path).stem().string();
