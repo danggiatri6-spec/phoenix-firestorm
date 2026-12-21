@@ -2141,6 +2141,23 @@ void InRealmSlHostBridge::copyParcelInstanceAsync(
         if (builder_updated_callback_) builder_updated_callback_();
         return;
     }
+    const std::string parcel_uuid = active_parcel_uuid_;
+    const uint64_t parcel_generation = parcel_request_generation_;
+    const std::string request_key = parcel_uuid + ":" + std::to_string(parcel_generation) + ":" + source_instance_id;
+    if (pending_transform_deletes_.find(request_key) != pending_transform_deletes_.end())
+    {
+        scene_builder_.removeItemById(local_item_id);
+        if (builder_updated_callback_) builder_updated_callback_();
+        return;
+    }
+    // If a transform is already being persisted, defer the copy until the
+    // latest coalesced transform has reached the server. Otherwise /copy may
+    // clone the previous position/rotation/scale.
+    if (transform_requests_in_flight_.find(request_key) != transform_requests_in_flight_.end())
+    {
+        pending_transform_copies_[request_key].push_back({local_item_id, offset});
+        return;
+    }
     const auto identity_headers = buildSlIdentityHeaders();
     if (identity_headers.empty())
     {
@@ -2150,10 +2167,9 @@ void InRealmSlHostBridge::copyParcelInstanceAsync(
     }
     std::string api_base = cloud_api_base_;
     while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
-    const std::string parcel_uuid = active_parcel_uuid_;
-    const uint64_t parcel_generation = parcel_request_generation_;
+    transform_requests_in_flight_.insert(request_key);
     LLCoros::instance().launch("InRealmCopyParcelInstanceCoro",
-        [this, api_base, parcel_uuid, parcel_generation, source_instance_id, local_item_id, offset, identity_headers]() {
+        [this, api_base, parcel_uuid, parcel_generation, source_instance_id, local_item_id, offset, identity_headers, request_key]() {
             auto options = std::make_shared<LLCore::HttpOptions>();
             options->setFollowRedirects(false);
             auto headers = std::make_shared<LLCore::HttpHeaders>();
@@ -2174,7 +2190,14 @@ void InRealmSlHostBridge::copyParcelInstanceAsync(
                 body, options, headers);
             LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
             LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
-            if (active_parcel_uuid_ != parcel_uuid || parcel_request_generation_ != parcel_generation) return;
+            if (active_parcel_uuid_ != parcel_uuid || parcel_request_generation_ != parcel_generation)
+            {
+                transform_requests_in_flight_.erase(request_key);
+                pending_transform_updates_.erase(request_key);
+                pending_transform_deletes_.erase(request_key);
+                pending_transform_copies_.erase(request_key);
+                return;
+            }
             if (!status)
             {
                 scene_builder_.removeItemById(local_item_id);
@@ -2205,6 +2228,33 @@ void InRealmSlHostBridge::copyParcelInstanceAsync(
                 scene_builder_.removeItemById(local_item_id);
                 if (builder_updated_callback_) builder_updated_callback_();
                 LL_WARNS("InRealm") << "Invalid parcel copy response: " << e.what() << LL_ENDL;
+            }
+            transform_requests_in_flight_.erase(request_key);
+            auto deletion = pending_transform_deletes_.find(request_key);
+            if (deletion != pending_transform_deletes_.end())
+            {
+                const std::string delete_local_id = deletion->second;
+                pending_transform_deletes_.erase(deletion);
+                pending_transform_updates_.erase(request_key);
+                pending_transform_copies_.erase(request_key);
+                deleteParcelInstanceAsync(delete_local_id, source_instance_id);
+                return;
+            }
+            auto pending = pending_transform_updates_.find(request_key);
+            if (pending != pending_transform_updates_.end())
+            {
+                SceneBuilderItem latest_item = std::move(pending->second);
+                pending_transform_updates_.erase(pending);
+                updateParcelInstanceAsync(latest_item);
+                return;
+            }
+            auto copies = pending_transform_copies_.find(request_key);
+            if (copies != pending_transform_copies_.end() && !copies->second.empty())
+            {
+                PendingParcelCopy next = std::move(copies->second.front());
+                copies->second.pop_front();
+                if (copies->second.empty()) pending_transform_copies_.erase(copies);
+                copyParcelInstanceAsync(source_instance_id, next.local_item_id, next.offset);
             }
         });
 }
@@ -2285,16 +2335,24 @@ void InRealmSlHostBridge::updateParcelInstanceAsync(const SceneBuilderItem& item
             }
 
             auto pending = pending_transform_updates_.find(request_key);
-            if (pending == pending_transform_updates_.end())
+            if (pending != pending_transform_updates_.end())
             {
+                SceneBuilderItem latest_item = std::move(pending->second);
+                pending_transform_updates_.erase(pending);
                 transform_requests_in_flight_.erase(request_key);
+                updateParcelInstanceAsync(latest_item);
                 return;
             }
 
-            SceneBuilderItem latest_item = std::move(pending->second);
-            pending_transform_updates_.erase(pending);
             transform_requests_in_flight_.erase(request_key);
-            updateParcelInstanceAsync(latest_item);
+            auto copies = pending_transform_copies_.find(request_key);
+            if (copies != pending_transform_copies_.end() && !copies->second.empty())
+            {
+                PendingParcelCopy next = std::move(copies->second.front());
+                copies->second.pop_front();
+                if (copies->second.empty()) pending_transform_copies_.erase(copies);
+                copyParcelInstanceAsync(instance_id, next.local_item_id, next.offset);
+            }
         });
 }
 
@@ -2310,6 +2368,16 @@ void InRealmSlHostBridge::deleteParcelInstanceAsync(
     // Deletion wins over transforms that have not yet been sent. If a transform
     // is already in flight, queue deletion behind it.
     pending_transform_updates_.erase(request_key);
+    auto queued_copies = pending_transform_copies_.find(request_key);
+    if (queued_copies != pending_transform_copies_.end())
+    {
+        for (const PendingParcelCopy& copy : queued_copies->second)
+        {
+            scene_builder_.removeItemById(copy.local_item_id);
+        }
+        pending_transform_copies_.erase(queued_copies);
+        if (builder_updated_callback_) builder_updated_callback_();
+    }
     pending_transform_deletes_[request_key] = local_item_id;
     if (transform_requests_in_flight_.find(request_key) != transform_requests_in_flight_.end()) return;
 
