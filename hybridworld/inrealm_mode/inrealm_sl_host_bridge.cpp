@@ -1452,7 +1452,11 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
                     const std::string m_name = json_get_string(m, "name", m_id);
                     const std::string m_asset = json_get_string(m, "asset");
                     auto it = grants_by_path.find(m_asset);
-                    if (it == grants_by_path.end()) continue;
+                    if (it == grants_by_path.end())
+                    {
+                        out_error = "No signed asset grant was returned for GLB: " + m_asset;
+                        return false;
+                    }
 
                     StagedCloudModel staged;
                     staged.id = m_id;
@@ -1463,6 +1467,10 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
                         return false;
                     }
                     if (!request_is_current()) return false;
+                    if (!scene_builder_.validateCloudModelBytes(staged.bytes, out_error))
+                    {
+                        return false;
+                    }
                     std::array<float, 3> pos{0.0f, 0.0f, 0.0f};
                     if (const auto* pa = m.if_contains("position"); pa && pa->is_array() && pa->as_array().size() == 3)
                     {
@@ -1505,14 +1513,15 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
              manifest.at("content").as_object().if_contains("models") &&
              manifest.at("content").as_object().at("models").is_array()))
         {
+            // Keep models from earlier layers; each cloud model stores its own
+            // anchor so vertically separated scene layers render in the right place.
             scene_builder_.setAnchorPosition(anchor_pos);
-            scene_builder_.clearCloudModels();
             for (const StagedCloudModel& model : staged_models)
             {
                 if (!request_is_current()) return false;
                 if (!scene_builder_.loadCloudModel(
                         model.id, model.name, model.asset, model.bytes,
-                        model.position, model.rotation, model.scale, out_error))
+                        model.position, anchor_pos, model.rotation, model.scale, out_error))
                 {
                     return false;
                 }
