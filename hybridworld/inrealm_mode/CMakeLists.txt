@@ -29,6 +29,7 @@ target_include_directories(hybridworld_inrealm_mode
         ${CMAKE_SOURCE_DIR}/llmath
         ${CMAKE_SOURCE_DIR}/llprimitive
         ${CMAKE_SOURCE_DIR}/llrender
+        ${CMAKE_SOURCE_DIR}/llui
         ${CMAKE_SOURCE_DIR}/newview
 )
 
