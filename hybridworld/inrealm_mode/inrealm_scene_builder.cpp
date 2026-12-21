@@ -787,6 +787,15 @@ std::vector<SceneBuilderItem> InRealmSceneBuilder::itemsSnapshot() const {
 }
 
 void InRealmSceneBuilder::renderAll(const std::array<float, 3>& /*camera_pos*/) {
+    auto& st = glbState();
+    std::vector<GlbModelGpu> retired_models;
+    {
+        std::lock_guard<std::mutex> cache_lock(st.model_mtx);
+        retired_models.swap(st.retired_gpu_models);
+    }
+    // Drain retirements even when the parcel has no remaining scene items.
+    for (auto& retired : retired_models) destroyGpuModel(retired);
+
     std::vector<SceneBuilderItem> items;
     std::array<float, 3> anchor;
     int sel = -1;
@@ -798,15 +807,11 @@ void InRealmSceneBuilder::renderAll(const std::array<float, 3>& /*camera_pos*/) 
         sel = selected_index_;
     }
 
-    auto& st = glbState();
-    std::vector<GlbModelGpu> retired_models;
     std::unordered_map<std::string, tinygltf::Model> pending_models;
     {
         std::lock_guard<std::mutex> cache_lock(st.model_mtx);
-        retired_models.swap(st.retired_gpu_models);
         pending_models.swap(st.pending_models);
     }
-    for (auto& retired : retired_models) destroyGpuModel(retired);
     for (const auto& [key, model] : pending_models) {
         uploadPendingModelToGpu(key, model);
     }
