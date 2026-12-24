@@ -81,5 +81,6 @@ The next safe step is to compile this branch in a Firestorm build environment, r
 ### Central Build-mode enforcement
 
 - Added the Player/Creator check to `LLToolMgr::canEdit()`, `buildEnabledOrActive()`, `toggleBuildMode()`, and `enterBuildMode()`. This covers the normal Build menu toggle and the keyboard shortcut path, not only object/land context-menu actions.
+- Blocked the `LLToolMgr` event API's `selectTool` operation in Player mode as well, so menu shortcuts and external tool-selection requests cannot silently switch into Focus/Move/Edit/Create/Land build tools.
 - Switching Creator off now calls Firestorm's native `leaveBuildMode()` cleanup before saving Player mode, so the toolset/camera/floater teardown follows the existing Viewer lifecycle.
 - Creator mode remains an additional application-level gate; parcel permissions and RLVa build restrictions remain in force in Creator mode.
