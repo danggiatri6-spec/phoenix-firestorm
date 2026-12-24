@@ -121,3 +121,13 @@ The next safe step is to compile this branch in a Firestorm build environment, r
 - Handler-level guards from the preceding commit remain as defense in depth.
 - Code commits: `73ab28f2f35b15c991149703a7e943502026384c` and `6ff749553308e68eb69ac48f8c0d5e697674f239`.
 - Validation: inspected the C++ predicate and corresponding XUI callbacks. No Firestorm compile or runtime test was run.
+
+
+### Lazy Build floater initialization
+
+- Found an eager initialization path in `LLViewerWindow`: it called `LLFloaterReg::getInstance("build")` during Viewer window setup. `getInstance()` constructs the floater and loads its XUI when no instance exists; registration alone does not do this.
+- Removed the unconditional startup construction. Player startup now leaves the Build floater uninstantiated.
+- Added lazy construction to the Creator-only Build toggle and `LLToolMgr::enterBuildMode()`, so the floater is created on the first legitimate Creator Build entry. Existing object/land edit actions that call `showInstance("build")` continue to use the normal lazy path.
+- This defers the Build floater UI and its panel construction; it does not claim to unload shared viewer libraries or remove all Creator code from the executable.
+- Code commits: `d09c1a32a99f352da8474376ba8b812aedc3a2ef`, `c08621d485aaaebddb7b083233abf7e85dc9277e`, and `ccad5ebe3abafb2c4a8e36ff0d40af8b2701df3e`.
+- Validation: inspected the registration, instance-construction, startup, and Build-entry paths. No Firestorm compile or runtime test was run; direct Build entry paths and global-pointer assumptions still require runtime validation.
