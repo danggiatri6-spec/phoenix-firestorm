@@ -85,3 +85,38 @@ Wear action must use normal SL inventory permissions and native outfit-change fl
 ## Implementation note
 
 This document defines the requested behavior and acceptance contract. It is not a claim that the UI, InRealm API, storage integration or outfit-wear integration is already implemented or build-verified.
+
+
+## Native outfit ownership and no-cost save path
+
+The outfit set itself is a **viewer-side organization of SL inventory references**, not a new paid SL asset upload. Saving the current look must use the SL-native outfit/folder/link workflow and must not upload texture, mesh, skin, shape or clothing payloads again. Creating, naming, grouping or updating the outfit metadata is not an SL asset upload operation and must not trigger an SL upload fee.
+
+- **SL Inventory is authoritative** for wearable assets, item permissions, asset availability and native wear/replace behavior.
+- The native outfit folder/set stores the inventory references needed to restore the look. Prefer inventory links where supported; do not create duplicate asset payloads.
+- **InRealm cloud is a companion metadata/preview service**, not an asset host for SL wearables. It may store user-defined outfit name, group, preview thumbnail, opaque outfit record ID and sync timestamps/status.
+- Do not send inventory item UUID lists, asset UUIDs, asset payloads, exported inventory archives or permission-bearing inventory details to InRealm cloud.
+- If a cloud record cannot be resolved to the user's current SL inventory outfit, show “Inventory outfit not found / relink required”; never fabricate assets or silently claim the outfit can be worn.
+- Across devices, resolve cloud metadata against the authenticated user's SL inventory using a local mapping or supported native outfit identifier. If identifiers differ or are unavailable, offer a user-confirmed relink by selecting the corresponding local outfit folder. Avoid fuzzy auto-matching that could apply the wrong appearance.
+- Cloud metadata/preview sync must not be required to save, edit, browse or wear a native outfit. Local/native actions remain available offline; queue metadata sync and show pending/error status.
+- Updating an outfit from current wear updates the native outfit references and metadata only; it does not re-upload the underlying SL textures or wearables.
+- Preview screenshot upload is a separate optional cloud operation and must never be confused with uploading an SL texture asset.
+
+## Sync and conflict behavior
+
+- Local native inventory changes take precedence for the actual wearable contents; cloud sync never overwrites SL inventory.
+- Name/group/preview metadata uses a per-outfit revision or updated-at value. If edits conflict across devices, keep the native outfit untouched and show a metadata conflict resolution choice (keep this device / use cloud metadata).
+- Deleting a cloud card or preview must not delete the SL inventory outfit. Deleting the native outfit must not automatically erase cloud metadata unless the user confirms removal of the linked cloud card.
+- Cloud account disconnect, API errors or quota exhaustion must not block native outfit operations.
+- Clearly label the separate actions: **Save SL Outfit** (native inventory, no asset upload), **Sync Preview & Details** (optional InRealm cloud metadata/thumbnail sync), and **Upload SL Asset** (only when user explicitly chooses an SL asset upload flow).
+
+## Implementation sequence
+
+1. Inventory/Viewer layer: create and restore native outfit references, detect worn items, surface unsupported/missing/no-copy constraints.
+2. Local metadata layer: outfit stable local key, custom name/group, preview path and inventory-folder association; persist through restart.
+3. Optional InRealm sync: authenticated metadata + preview API, private storage, queued retry and conflict UI.
+4. Gallery UX: Avatar toolbar entry, grouped cards, detail/inspect, wear/update/duplicate/delete and sync status.
+5. Validation: test no asset upload calls during Save SL Outfit; offline save/wear; account inventory refresh; missing item and permission cases; preview sync failure/retry; cross-device relink.
+
+## Explicit fee boundary
+
+This feature must not advertise “cloud storage avoids SL upload fees” for assets that still need to be uploaded to SL. It can accurately advertise: **“Save and organize SL-native outfits without re-uploading the outfit's existing assets; optionally sync outfit names, groups and preview images through InRealm.”**
