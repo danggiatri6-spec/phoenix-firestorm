@@ -63,10 +63,6 @@ public:
     void enableInRealmModeManually();
     void toggleModeManually();
 
-    // Intercepts local chat commands (/inrealm up|down|z ... or /88 up|down|z ...)
-    // and forwards them directly to POST /api/v1/sl/anchor-command without
-    // broadcasting to SL public chat. Returns true if consumed.
-
 
     InRealmModeController& controller() { return controller_; }
     const InRealmModeController& controller() const { return controller_; }
@@ -111,6 +107,7 @@ private:
     void setInventoryUpdatedCallback(std::function<void()> callback) { inventory_updated_callback_ = std::move(callback); }
     void setBuilderUpdatedCallback(std::function<void()> callback) { builder_updated_callback_ = std::move(callback); }
     void syncNativeOceanHeight();
+    bool isLifecycleCurrent(uint64_t generation) const;
 
     std::string cloud_api_base_;
     std::string gateway_token_;
@@ -124,6 +121,9 @@ private:
     std::function<void()> builder_updated_callback_;
     boost::signals2::connection avatar_name_conn_;
     bool initialized_{false};
+    // LLCoros fibers are cooperatively resumed on the launching thread. This generation
+    // invalidates suspended work across shutdown/reinitialize without cross-thread access.
+    uint64_t lifecycle_generation_{0};
     uint64_t parcel_request_generation_{0};
     boost::signals2::connection parcel_changed_conn_;
 
