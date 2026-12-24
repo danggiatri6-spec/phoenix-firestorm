@@ -46,6 +46,7 @@ public:
     void shutdown();
 
     void onAgentParcelChanged();
+    void processPendingGpuDeletes();
 
     bool shouldRenderObject(const LLViewerObject* obj) const;
     bool shouldRenderObjectBoundsAgent(const LLVector3& min_agent, const LLVector3& max_agent) const;
