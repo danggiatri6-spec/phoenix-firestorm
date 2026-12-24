@@ -120,3 +120,45 @@ The outfit set itself is a **viewer-side organization of SL inventory references
 ## Explicit fee boundary
 
 This feature must not advertise “cloud storage avoids SL upload fees” for assets that still need to be uploaded to SL. It can accurately advertise: **“Save and organize SL-native outfits without re-uploading the outfit's existing assets; optionally sync outfit names, groups and preview images through InRealm.”**
+
+
+## Long-term texture and wearable asset strategy
+
+Use a **SL-native-first asset strategy** for avatar appearance in SL regions. Existing SL inventory textures, skins, shapes, clothing and attachments remain the preferred source whenever the user is wearing SL-native content. InRealm must not re-host, mirror, proxy-download or redistribute SL asset payloads as a way to avoid SL upload fees or asset permissions.
+
+### Asset source tiers
+
+1. **SL-native inventory assets — default for SL mode**
+   - Reuse assets already present in the user's SL inventory and the viewer's normal authenticated asset-fetch/render path.
+   - Outfit save/update/wear stores or resolves native inventory links; it never re-uploads the referenced texture.
+   - Purchased or creator-provided SL wearables can be reused across outfits according to SL permissions.
+   - A new user-created texture that must become an SL inventory asset still follows the official SL upload path and its applicable fee/account rules.
+
+2. **InRealm-owned custom assets — optional extension**
+   - Only use for InRealm-specific scenes/avatar rendering or explicitly supported custom overlay features that do not claim to be native SL inventory assets.
+   - Store only user-supplied or properly licensed files, with private per-user access, quotas, deletion/export controls and clear ownership/permission declarations.
+   - Do not imply that an InRealm-hosted texture automatically becomes visible to standard SL viewers or can be worn as a native SL skin.
+   - Do not copy SL-fetched textures into InRealm storage. Do not use asset UUIDs as public URLs or assume UUID knowledge grants access.
+
+3. **Cross-mode compatibility**
+   - Keep a source/type marker in local viewer state (e.g. SL inventory wearable vs InRealm custom overlay) so rendering and export behavior remain explicit.
+   - SL mode resolves SL assets only through supported SL viewer asset services and permissions.
+   - InRealm custom overlays are rendered only through the InRealm extension path and are not silently injected into native SL wearables.
+   - Web/mobile clients may show the outfit preview and metadata, but must not promise full-resolution SL wearable rendering unless a separately authorized, supported asset-delivery mechanism exists.
+
+### Cost and user messaging
+
+- Saving, grouping, renaming or re-wearing an existing SL outfit does not itself incur a texture upload fee.
+- Reusing an already-uploaded SL texture does not require another upload.
+- Uploading a newly created texture to SL may incur a fee according to current Linden Lab membership and resolution pricing; show the SL upload confirmation/price through the native upload flow.
+- InRealm cloud preview storage is separate from SL texture upload and must never be described as a way to bypass SL fees.
+- Prefer reusing existing SL content and avoiding duplicate uploads. Do not make InRealm promise unlimited free texture hosting; any InRealm custom asset storage must have a sustainable quota or paid plan.
+
+### Acceptance criteria for asset-source separation
+
+1. Existing SL skin/texture assets render through the normal SL viewer asset path without a second upload.
+2. Saving or switching outfits causes no texture-upload request.
+3. New SL texture uploads remain explicit user actions and display the official fee confirmation.
+4. InRealm custom textures are clearly marked as InRealm-only unless a supported native SL import path is completed.
+5. No SL asset payload is copied into InRealm cloud storage or exposed through a public URL.
+6. Web/mobile gallery previews remain available without exposing underlying SL inventory assets.
