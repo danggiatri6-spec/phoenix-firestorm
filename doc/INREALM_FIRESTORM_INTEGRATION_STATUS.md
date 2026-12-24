@@ -152,7 +152,7 @@ The next safe step is to compile this branch in a Firestorm build environment, r
 
 ### Player-mode central tool enforcement
 
-- `LLToolMgr::setCurrentTool()` now rejects direct activation of the world-authoring tools (translate, create, terrain brush, face edit, focus, and land selection) while `InRealmCreatorMode` is false, falling back to the normal pie/select tool. This is a central guard beneath menu, shortcut, toolbar, and toolset entry points.
+- `LLToolMgr::setCurrentTool()` now rejects direct activation of the world-authoring tools (translate, create, terrain brush, face edit, and land selection) while `InRealmCreatorMode` is false, falling back to the normal pie/select tool. This is a central guard beneath menu, shortcut, toolbar, and toolset entry points.
 - Creator → Player also explicitly restores `gBasicToolset` and selects `LLToolPie`, including the case where the Build floater was already hidden and `leaveBuildMode()` therefore returned early.
 - Commits: `0a53097ba85b2198acaf5c1ae87ff4921ede6b17`, `ad0b92092d0e64fb1f9620e41da177e56dc48ff3`.
 - Validation: checked the tool classes against the existing includes and tool registrations in `lltoolmgr.cpp`; source review only. Build and runtime interaction tests remain required.
