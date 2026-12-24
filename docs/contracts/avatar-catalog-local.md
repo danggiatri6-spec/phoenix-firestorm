@@ -143,4 +143,11 @@ Do not add an ambiguous single “Delete” action.
 
 ## 10. Implementation status
 
-This commit records the architecture and acceptance contract only. It does not claim that the Catalog panel, package importer, local persistence, binding UI or native wear callbacks have been implemented or built. The next implementation step is to inspect the current branch's panel/XUI/CMake patterns, then add a native Catalog panel class and resource, register it as the fourth `appearance_tabs` page, and implement a local manifest/index with verified inventory-folder bindings. Built-in preset metadata must remain separate from SL wearable assets; do not build a cloud-backed installer. Keep the shared search/gear/sort/trash controls hidden or disabled when Catalog is active unless a Catalog-specific handler is deliberately implemented.
+The first native UI scaffold has been added to the target branch:
+- `indra/newview/llpanelavatarcatalog.h/.cpp` defines `LLPanelAvatarCatalog`, a native `LLPanelAppearanceTab` implementation with safe no-op menu/action handlers.
+- `indra/newview/skins/default/xui/en/panel_avatar_catalog.xml` provides the initial Catalog tab layout and explains the local/offline and Inventory-ownership model.
+- `panel_outfits_inventory.xml` registers Catalog as the fourth tab in the existing Appearance tab container.
+- `LLPanelOutfitsInventory` registers the panel, and hides the generic Save/Wear command strip while Catalog is active so existing Outfit actions cannot accidentally target the Catalog.
+- `indra/newview/CMakeLists.txt` includes the new C++ source.
+
+This is a UI scaffold only. It does not yet load preset metadata, display real catalog cards, persist local entries, bind Inventory folders, or execute Wear/Add actions. No compile or runtime test is claimed. The next implementation step is a local catalog data provider and safe local persistence, followed by explicit user-assisted binding to verified account/grid-scoped Inventory folders. Built-in preset metadata must remain separate from SL wearable assets; do not build a cloud-backed installer.
