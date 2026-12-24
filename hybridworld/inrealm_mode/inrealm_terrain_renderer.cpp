@@ -258,6 +258,8 @@ struct TerrainGlState {
     GLint u_biome_mode = -1;
     int biome_mode = 0;
     std::unordered_map<std::string, TerrainGpuMesh> meshes;
+    // GL names retired by non-render callbacks; deleted only on the render thread.
+    std::vector<TerrainGpuMesh> pending_delete;
 };
 
 TerrainGlState& terrainGl() {
@@ -329,6 +331,14 @@ void destroyGpuMesh(TerrainGpuMesh& gm) {
     gm.index_count = 0;
 }
 
+void drainPendingTerrainDeletes() {
+    TerrainGlState& st = terrainGl();
+    for (auto& mesh : st.pending_delete) {
+        destroyGpuMesh(mesh);
+    }
+    st.pending_delete.clear();
+}
+
 void uploadGpuMesh(const BuiltTerrainMesh& mesh) {
     if (mesh.vertices.empty() || mesh.indices.empty()) return;
     TerrainGlState& st = terrainGl();
@@ -368,6 +378,19 @@ void uploadGpuMesh(const BuiltTerrainMesh& mesh) {
 
 } // namespace
 
+void releaseInRealmTerrainGpuResources() {
+    TerrainGlState& st = terrainGl();
+    drainPendingTerrainDeletes();
+    for (auto& entry : st.meshes) {
+        destroyGpuMesh(entry.second);
+    }
+    st.meshes.clear();
+    if (st.program) glDeleteProgram(st.program);
+    st.program = 0;
+    st.attempted_init = false;
+    st.u_modelview = st.u_projection = st.u_sun_dir = st.u_sun_color = st.u_ambient_color = st.u_biome_mode = -1;
+}
+
 void InRealmTerrainRenderer::upsertLayer(const TerrainLayerSpec& spec) {
     BuiltTerrainMesh mesh = buildTerrainMesh(spec);
     if (ensureTerrainProgram()) {
@@ -383,10 +406,11 @@ void InRealmTerrainRenderer::upsertLayer(const TerrainLayerSpec& spec) {
 }
 
 void InRealmTerrainRenderer::removeLayer(const std::string& scene_id) {
-    auto it = terrainGl().meshes.find(scene_id);
-    if (it != terrainGl().meshes.end()) {
-        destroyGpuMesh(it->second);
-        terrainGl().meshes.erase(it);
+    auto& gpu = terrainGl();
+    auto it = gpu.meshes.find(scene_id);
+    if (it != gpu.meshes.end()) {
+        gpu.pending_delete.push_back(std::move(it->second));
+        gpu.meshes.erase(it);
     }
     built_layers_.erase(
         std::remove_if(built_layers_.begin(), built_layers_.end(),
@@ -396,14 +420,21 @@ void InRealmTerrainRenderer::removeLayer(const std::string& scene_id) {
 }
 
 void InRealmTerrainRenderer::clearAll() {
-    for (auto& kv : terrainGl().meshes) {
-        destroyGpuMesh(kv.second);
+    auto& gpu = terrainGl();
+    for (auto& kv : gpu.meshes) {
+        gpu.pending_delete.push_back(std::move(kv.second));
     }
-    terrainGl().meshes.clear();
+    gpu.meshes.clear();
     built_layers_.clear();
 }
 
+void InRealmTerrainRenderer::processPendingGpuDeletes() {
+    drainPendingTerrainDeletes();
+}
+
 void InRealmTerrainRenderer::renderAllLayers(const std::array<float, 3>& camera_pos) {
+    // This method is called from the viewer render pass with the GL context current.
+    drainPendingTerrainDeletes();
     if (built_layers_.empty() || !ensureTerrainProgram()) {
         return;
     }
@@ -418,6 +449,8 @@ void InRealmTerrainRenderer::renderAllLayers(const std::array<float, 3>& camera_
     LLGLState blend_state(GL_BLEND, GL_FALSE);
     LLGLState cull_state(GL_CULL_FACE, GL_FALSE);
     LLGLDepthTest depth_test(GL_TRUE, GL_TRUE, GL_LEQUAL);
+    GLboolean prev_color_mask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
+    glGetBooleanv(GL_COLOR_WRITEMASK, prev_color_mask);
     gGL.setColorMask(true, false);
 
     LLVector3 sun_dir(0.45f, 0.35f, 0.82f);
@@ -469,7 +502,7 @@ void InRealmTerrainRenderer::renderAllLayers(const std::array<float, 3>& camera_
     glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prev_ab));
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLuint>(prev_eb));
     glUseProgram(static_cast<GLuint>(prev_prog));
-    gGL.setColorMask(true, true);
+    gGL.setColorMask(prev_color_mask[0], prev_color_mask[1], prev_color_mask[2], prev_color_mask[3]);
 }
 
 void setInRealmGroundBiome(int biome_mode) {
