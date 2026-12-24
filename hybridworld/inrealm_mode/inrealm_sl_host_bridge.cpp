@@ -19,6 +19,12 @@
 #include "../companion/inrealm_companion_bridge.h"
 #include "../companion/inrealm_local_transport.h"
 #include "../companion/inrealm_companion_control_policy.h"
+#include "../companion/inrealm_sidecar_host.h"
+#include <chrono>
+#include <cstdlib>
+#include <cstdint>
+#include <fstream>
+#include <filesystem>
 #include "llviewerobject.h"
 #include "llviewerparcelmgr.h"
 #include "llviewerregion.h"
@@ -875,6 +881,8 @@ void InRealmSlHostBridge::initialize(
 
 void InRealmSlHostBridge::shutdown()
 {
+    // Stop managed Sidecar child process and its loopback control cleanly.
+    hybridworld::companion::InRealmSidecarHost::instance().stopBlocking(6.0);
     // Tear down remote mobile control before releasing bridge resources:
     // DesktopLocal first (releases movement flags), then stop loopback transport.
     hybridworld::companion::InRealmCompanionBridge::getInstance().stopTransport();
@@ -2520,6 +2528,121 @@ bool InRealmSlHostBridge::handleChatCommand(const std::string& utf8_text, int32_
         LLStringUtil::toLower(lower_verb);
 
         float val = 0.0f;
+        if (lower_verb == "stream")
+        {
+            std::string sub;
+            iss >> sub;
+            LLStringUtil::toLower(sub);
+            auto& sidecar_host = hybridworld::companion::InRealmSidecarHost::instance();
+
+            if (sub == "off" || sub == "stop")
+            {
+                sidecar_host.stop();
+                showSystemTipSafe("InRealm stream Sidecar stopping (local control returning to DesktopLocal).");
+                return true;
+            }
+            if (sub == "status" || sub.empty())
+            {
+                showSystemTipSafe(std::string("InRealm stream Sidecar: ") + sidecar_host.statusSummary());
+                return true;
+            }
+            if (sub == "on" || sub == "start")
+            {
+                std::string word;
+                std::string words;
+                while (iss >> word) { words += " " + word; }
+
+                std::string script = gSavedSettings.getString("InRealmStreamSidecarScript");
+                if (script.empty())
+                {
+                    const char* candidates[] = {
+                        "hybridworld/companion/sidecar/inrealm_stream_sidecar.py",
+                        "../hybridworld/companion/sidecar/inrealm_stream_sidecar.py",
+                        "../../hybridworld/companion/sidecar/inrealm_stream_sidecar.py",
+                        "../../../hybridworld/companion/sidecar/inrealm_stream_sidecar.py"
+                    };
+                    for (const char* candidate : candidates)
+                    {
+                        std::ifstream probe(candidate);
+                        if (probe.good()) { script = candidate; break; }
+                    }
+                }
+                if (script.empty())
+                {
+                    showSystemTipSafe("Stream Sidecar script not found; set InRealmStreamSidecarScript path first.");
+                    return true;
+                }
+
+                std::string python_bin = gSavedSettings.getString("InRealmStreamPythonPath");
+                if (python_bin.empty()) python_bin =
+#ifdef _WIN32
+                    "python";
+#else
+                    "python3";
+#endif
+
+                std::string source = gSavedSettings.getString("InRealmStreamSidecarSource");
+                if (source.empty())
+                {
+#ifdef _WIN32
+                    source = "gdigrab";
+#else
+                    const char* disp = std::getenv("DISPLAY");
+                    source = (disp && disp[0]) ? "x11" : "lavfi";
+#endif
+                }
+                bool allow_control = gSavedSettings.getBool("InRealmStreamAutoControl");
+                std::string preset = "480p24";
+                std::istringstream opts(words);
+                std::string opt;
+                while (opts >> opt)
+                {
+                    if (opt == "control" || opt == "touch") allow_control = true;
+                    else if (opt == "lavfi" || opt == "x11" || opt == "gdigrab") source = opt;
+                    else if (hybridworld::companion::policy::isValidQualityPreset(opt)) preset = opt;
+                }
+                if (!hybridworld::companion::policy::isValidQualityPreset(preset)
+                    || !hybridworld::companion::policy::isValidSidecarSource(source))
+                {
+                    showSystemTipSafe("Invalid preset or source. Preset: 480p24/540p30/720p30/idle5; source: lavfi/x11/gdigrab.");
+                    return true;
+                }
+
+                std::string api_base = cloud_api_base_.empty() ? gSavedSettings.getString("InRealmCloudApiBase") : cloud_api_base_;
+                std::string owner_key = gSavedSettings.getString("InRealmOwnerApiKey");
+                const std::string temp_dir = (std::filesystem::temp_directory_path() / "inrealm-sidecar").string();
+                std::error_code ec;
+                std::filesystem::create_directories(temp_dir, ec);
+                const std::string tag = std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() % 100000000ULL) + "-" + std::to_string(reinterpret_cast<uintptr_t>(&sidecar_host) & 0xffff);
+                const std::string base_tmp = temp_dir + "/stream-" + tag;
+
+                hybridworld::companion::policy::SidecarLaunchSpec spec;
+                spec.python_path = python_bin;
+                spec.script_path = script;
+                spec.api_base = api_base;
+                spec.owner_key = owner_key; // env only; never in argv or logs
+                spec.source = source;
+                spec.preset = preset;
+                spec.max_watchers = 4;
+                spec.ready_file = base_tmp + "-ready.json";
+                spec.discovery_file = base_tmp + "-discovery.json";
+                spec.log_file = base_tmp + ".log";
+
+                if (sidecar_host.start(spec, allow_control))
+                {
+                    showSystemTipSafe(std::string("InRealm stream Sidecar starting (source=") + source
+                        + ", touch control=" + (allow_control ? "on" : "off") + ").");
+                }
+                else
+                {
+                    showSystemTipSafe("InRealm stream Sidecar failed to start (check settings or already running).");
+                }
+                return true;
+            }
+            showSystemTipSafe("Stream commands: /inrealm stream on [lavfi|x11|gdigrab] [control] [preset] | off | status");
+            return true;
+        }
+
         if (lower_verb == "remote" || lower_verb == "companion")
         {
             std::string sub;

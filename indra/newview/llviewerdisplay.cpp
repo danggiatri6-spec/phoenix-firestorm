@@ -26,6 +26,7 @@
 
 #include "llviewerprecompiledheaders.h"
 #include "../../hybridworld/companion/inrealm_companion_sl_adapter.h"
+#include "../../hybridworld/companion/inrealm_sidecar_host.h"
 
 #include "llviewerdisplay.h"
 #include "../../hybridworld/inrealm_mode/inrealm_sl_host_bridge.h"
@@ -652,6 +653,9 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
     {
         hybridworld::companion::InRealmCompanionSlAdapter::processFrameTick();
     }
+
+    // Drive Viewer-managed Sidecar child process state machine (attach/reap/stop).
+    hybridworld::companion::InRealmSidecarHost::instance().processFrameTick();
 
     if (gShaderProfileFrame)
     {
