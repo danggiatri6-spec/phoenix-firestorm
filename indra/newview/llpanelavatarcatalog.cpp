@@ -7,6 +7,8 @@
 
 #include "llpanelavatarcatalog.h"
 
+#include "llavatarcatalogstorage.h"
+#include "lltextbox.h"
 #include "llui.h"
 
 static LLPanelInjector<LLPanelAvatarCatalog> t_avatar_catalog("avatar_catalog");
@@ -17,6 +19,30 @@ LLPanelAvatarCatalog::LLPanelAvatarCatalog()
 
 bool LLPanelAvatarCatalog::postBuild()
 {
+    LLSD entries;
+    LLTextBox* status = getChild<LLTextBox>("catalog_empty_state");
+    if (!status)
+    {
+        return false;
+    }
+
+    if (!LLAvatarCatalogStorage::load(entries))
+    {
+        status->setText("The local catalog is unavailable until your Inventory is loaded, "
+                        "or its saved account data could not be read.");
+        return true;
+    }
+
+    if (entries.empty())
+    {
+        status->setText("Your local catalog is empty. Add a saved Outfit folder to begin.");
+    }
+    else
+    {
+        status->setText(std::to_string(entries.size()) +
+                        " local Outfit entries are saved for this account. "
+                        "Outfit card display and folder validation are being added next.");
+    }
     return true;
 }
 
