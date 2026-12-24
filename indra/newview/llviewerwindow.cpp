@@ -2408,8 +2408,7 @@ void LLViewerWindow::initWorldUI()
     // Force gFloaterWorldMap to initialize
     LLFloaterReg::getInstance("world_map");
 
-    // Force gFloaterTools to initialize
-    LLFloaterReg::getInstance("build");
+    // Build tools are created on demand when Creator mode is first used.
 
     // <FS:Ansariel> Improved menu and navigation bar
     //LLNavigationBar* navbar = LLNavigationBar::getInstance();
