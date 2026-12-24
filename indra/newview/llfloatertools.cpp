@@ -1158,6 +1158,13 @@ bool LLFloaterTools::canClose()
 // virtual
 void LLFloaterTools::onOpen(const LLSD& key)
 {
+    // Defense in depth: block any direct floater invocation while Player mode is active.
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        closeFloater();
+        return;
+    }
+
     mParcelSelection = LLViewerParcelMgr::getInstance()->getFloatingParcelSelection();
     mObjectSelection = LLSelectMgr::getInstance()->getEditSelection();
 
