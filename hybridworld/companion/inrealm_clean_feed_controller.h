@@ -20,6 +20,9 @@ struct CleanFeedSnapshot
     bool fullscreen{};
     bool ui_visible{ true };
     bool idle_throttle{};
+    bool hide_ui_controls_setting{ false };
+    bool auto_tune_fps{ false };
+    std::uint32_t render_divisor{ 1 };
     std::string quality;
     std::vector<std::string> visible_companion_floaters;
     bool valid{};

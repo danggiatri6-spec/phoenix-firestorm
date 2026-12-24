@@ -2,6 +2,7 @@
 #include "inrealm_companion_sl_adapter.h"
 #include "inrealm_companion_bridge.h"
 #include "inrealm_companion_control_policy.h"
+#include "inrealm_clean_feed_runtime.h"
 #include "inrealm_mode/inrealm_sl_host_bridge.h"
 #include "llagent.h"
 #include "llagentcamera.h"
@@ -235,8 +236,8 @@ void InRealmCompanionSlAdapter::sendChat(const MobileChatSendCommand& c)
 }
 void InRealmCompanionSlAdapter::toggleInRealm(bool enabled)
 { if(!InRealmCompanionBridge::getInstance().isMobileStreamActive())return; auto& host=hybridworld::inrealm::InRealmSlHostBridge::instance();if(enabled)host.enableInRealmModeManually();else host.exitToStandardSlManually(); }
-void InRealmCompanionSlAdapter::setQuality(StreamQualityPreset)
-{ if(!InRealmCompanionBridge::getInstance().isMobileStreamActive())return; /* Preset controller still needs native window/render setting bindings. */ }
+void InRealmCompanionSlAdapter::setQuality(StreamQualityPreset preset)
+{ if(!InRealmCompanionBridge::getInstance().isMobileStreamActive())return; InRealmCleanFeedRuntime::instance().applyLocalQualityPreset(preset); }
 void InRealmCompanionSlAdapter::releaseAllControls()
 {
     clearRemoteMovementFlags();

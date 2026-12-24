@@ -20,6 +20,7 @@
 #include "../companion/inrealm_local_transport.h"
 #include "../companion/inrealm_companion_control_policy.h"
 #include "../companion/inrealm_sidecar_host.h"
+#include "../companion/inrealm_clean_feed_runtime.h"
 #include <chrono>
 #include <cstdlib>
 #include <cstdint>
@@ -883,6 +884,8 @@ void InRealmSlHostBridge::shutdown()
 {
     // Stop managed Sidecar child process and its loopback control cleanly.
     hybridworld::companion::InRealmSidecarHost::instance().stopBlocking(6.0);
+    // Restore desktop UI state after Sidecar has exited (snapshot restore is durable).
+    hybridworld::companion::InRealmCleanFeedRuntime::instance().exitCleanFeed();
     // Tear down remote mobile control before releasing bridge resources:
     // DesktopLocal first (releases movement flags), then stop loopback transport.
     hybridworld::companion::InRealmCompanionBridge::getInstance().stopTransport();
@@ -2528,6 +2531,43 @@ bool InRealmSlHostBridge::handleChatCommand(const std::string& utf8_text, int32_
         LLStringUtil::toLower(lower_verb);
 
         float val = 0.0f;
+        if (lower_verb == "cleanfeed" || lower_verb == "clean")
+        {
+            std::string sub;
+            iss >> sub;
+            LLStringUtil::toLower(sub);
+            auto& cf = hybridworld::companion::InRealmCleanFeedRuntime::instance();
+            if (sub == "off" || sub == "stop")
+            {
+                if (cf.exitCleanFeed()) showSystemTipSafe("Clean Feed exited: desktop UI and render settings restored.");
+                else showSystemTipSafe("Clean Feed exit failed: recovery marker kept for retry/startup recovery.");
+                return true;
+            }
+            if (sub == "quality")
+            {
+                std::string q;
+                iss >> q;
+                bool q_ok = false;
+                const auto p_enum = hybridworld::companion::policy::cleanFeedPresetFromString(q, &q_ok);
+                if (q_ok && cf.setQualityPreset(p_enum)) showSystemTipSafe("Clean Feed render divisor updated.");
+                else showSystemTipSafe("Usage: /inrealm cleanfeed quality <480p24|540p30|720p30>");
+                return true;
+            }
+            if (sub == "on" || sub == "start")
+            {
+                std::string q = "480p24";
+                iss >> q;
+                bool q_ok = false;
+                const auto p_enum = hybridworld::companion::policy::cleanFeedPresetFromString(q, &q_ok);
+                if (!q_ok) { showSystemTipSafe("Usage: /inrealm cleanfeed on <480p24|540p30|720p30>"); return true; }
+                if (cf.enterCleanFeed(p_enum)) showSystemTipSafe("Clean Feed active (recovery snapshot persisted before hiding UI).");
+                else showSystemTipSafe("Clean Feed could not start; desktop unchanged.");
+                return true;
+            }
+            showSystemTipSafe(std::string("Clean Feed ") + cf.statusSummary() + " | /inrealm cleanfeed on|off|quality");
+            return true;
+        }
+
         if (lower_verb == "stream")
         {
             std::string sub;
@@ -2538,6 +2578,7 @@ bool InRealmSlHostBridge::handleChatCommand(const std::string& utf8_text, int32_
             if (sub == "off" || sub == "stop")
             {
                 sidecar_host.stop();
+                hybridworld::companion::InRealmCleanFeedRuntime::instance().exitCleanFeed();
                 showSystemTipSafe("InRealm stream Sidecar stopping (local control returning to DesktopLocal).");
                 return true;
             }
@@ -2630,8 +2671,23 @@ bool InRealmSlHostBridge::handleChatCommand(const std::string& utf8_text, int32_
 
                 if (sidecar_host.start(spec, allow_control))
                 {
+                    bool cleanfeed = gSavedSettings.getBOOL("InRealmStreamCleanFeed") || words.find("clean") != std::string::npos;
+                    if (words.find("noclean") != std::string::npos) cleanfeed = false;
+                    std::string cf_note = ", clean_feed=off";
+                    if (cleanfeed)
+                    {
+                        bool p_ok = false;
+                        const auto p_enum = hybridworld::companion::policy::cleanFeedPresetFromString(preset, &p_ok);
+                        const bool cf_ok = hybridworld::companion::InRealmCleanFeedRuntime::instance().enterCleanFeed(
+                            p_ok ? p_enum : hybridworld::companion::StreamQualityPreset::P480_24fps);
+                        cf_note = cf_ok ? ", clean_feed=on" : ", clean_feed=unavailable";
+                        if (!cf_ok)
+                        {
+                            LL_WARNS("InRealm") << "Clean Feed enter failed; stream continues with current desktop state." << LL_ENDL;
+                        }
+                    }
                     showSystemTipSafe(std::string("InRealm stream Sidecar starting (source=") + source
-                        + ", touch control=" + (allow_control ? "on" : "off") + ").");
+                        + ", touch control=" + (allow_control ? "on" : "off") + cf_note + ").");
                 }
                 else
                 {
