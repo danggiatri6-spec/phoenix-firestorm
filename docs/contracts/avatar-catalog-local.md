@@ -77,8 +77,9 @@ Do not copy, proxy, mirror or re-host SL asset payloads in the package or InReal
 ## 5. Wear operations
 
 Once a binding is verified against the current logged-in inventory:
-- **Wear / Replace** calls the native appearance manager's outfit-folder replacement flow.
-- **Add** calls the native appearance manager's append flow.
+- **Wear / Replace** calls `LLAppearanceMgr::replaceCurrentOutfit(folder_id)`. The existing implementation resolves the inventory category and delegates to `wearInventoryCategory(category, false, false)`.
+- **Add** calls `LLAppearanceMgr::addCategoryToCurrentOutfit(folder_id)`. The existing implementation delegates to `wearInventoryCategory(category, false, true)`.
+- These are the exact public native methods already used by the existing Outfit Gallery / appearance code; use them instead of reimplementing wear logic.
 - The operation must use the same permission, attachment, wearable and COF update behavior as My Outfits.
 - Do not synthesize inventory links or bypass SL permission checks.
 - Do not route catalog actions through arbitrary `secondlife:///app/` strings.
