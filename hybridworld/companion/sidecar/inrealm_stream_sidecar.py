@@ -8,8 +8,12 @@ any capture, codec or network code to the Viewer itself:
   screen capture (ffmpeg)  ->  VP8 encode (aiortc/FFmpeg)  ->  WebRTC (DTLS/SRTP)
   Gateway: create session, one-shot view ticket, signaling WebSocket
 
-The sidecar never accepts incoming network connections, never stores the
-publisher token on disk, and prints the one-time watch link for the operator
+By default the sidecar never accepts incoming connections (zero listening
+sockets). When started with explicit `--allow-control` it binds a loopback-only
+(127.0.0.1) HTTP bridge protected by a random token so the Firestorm Viewer can
+poll Companion control commands and post Companion events back to mobile
+watchers. The publisher token is never written to disk and the operator gets the
+watch link on stdout (the companion token is ONLY written to a 0600 discovery file).
 to share (QR/message). Media flows peer-to-peer (or via the configured TURN
 server); the gateway only relays signaling.
 
@@ -29,10 +33,14 @@ import collections
 import json
 import os
 import fractions
+import hmac
+import inspect
 import platform
 import shutil
+import secrets
 import signal
 import subprocess
+import tempfile
 import sys
 import threading
 import time
@@ -42,6 +50,7 @@ from typing import Any
 
 try:
     import aiohttp
+    from aiohttp import web
     import av
     from aiortc import (
         RTCConfiguration,
@@ -62,6 +71,21 @@ except ImportError as exc:  # pragma: no cover - import guard
     raise SystemExit(2)
 
 ENVELOPE_VERSION = 1
+
+# Mobile Companion commands allowed through the local loopback bridge (strict
+# non-authoring allowlist; no build/upload/delete/publish/pay command exists).
+COMPANION_COMMANDS = frozenset({
+    "move", "camera", "tap_pick", "object_action", "send_chat", "toggle_inrealm",
+})
+COMPANION_BRIDGE_EVENT_MAP = {
+    "pick_result": "pick_result",
+    "world_state": "world_state",
+    "chat_event": "chat_event",
+    "control_ack": "control_ack",
+    "control_result": "control_ack",
+}
+COMPANION_MAX_INNER_BYTES = 16000  # below CompanionBridge 16 KiB envelope cap
+COMPANION_QUEUE_MAX = 256
 
 # Companion StreamQualityPreset values -> (width, height, fps).
 PRESETS: dict[str, tuple[int, int, int]] = {
@@ -602,6 +626,201 @@ class PeerSession:
             audio_track.stop()
 
 
+@web.middleware
+async def _companion_auth_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
+    bridge: CompanionLoopbackBridge = request.app["bridge"]
+    if not bridge._authorized(request):
+        return web.json_response({"error": "unauthorized"}, status=401)
+    return await handler(request)
+
+
+class CompanionLoopbackBridge:
+    """Loopback-only (127.0.0.1) HTTP bridge between Gateway WS and Viewer Companion.
+
+    - Only created when the operator explicitly passes ``--allow-control``.
+    - Requires header ``X-InRealm-Companion-Token`` on every request (prevents
+      malicious web pages on the PC from driving localhost requests via CSRF).
+    - Queues validated Companion envelopes and coalesces queued ``move`` vectors
+      per watcher so joystick updates never build up a stale movement backlog.
+    """
+
+    def __init__(
+        self,
+        port: int,
+        token: str,
+        session_id: str,
+        forward_event: Any = None,
+        discovery_file: str | None = None,
+        queue_max: int = COMPANION_QUEUE_MAX,
+    ) -> None:
+        self.requested_port = port
+        self.token = token
+        self.session_id = session_id
+        self._forward_event = forward_event
+        self.port = 0
+        self._queue_max = queue_max
+        self._queue: collections.deque[dict[str, Any]] = collections.deque()
+        self._seq = 0
+        self._running = False
+        self._event = asyncio.Event()
+        self._runner: web.AppRunner | None = None
+        self._last_control_watcher: tuple[str, float] | None = None
+        self._forwarded_events = 0
+        self._dropped_events = 0
+        self.discovery_path = discovery_file or os.path.join(
+            tempfile.gettempdir(), f"inrealm-companion-{os.getpid()}.json"
+        )
+
+    def _authorized(self, request: web.Request) -> bool:
+        peer = (request.transport.get_extra_info("peername") or ("", 0))[0] if request.transport else ""
+        if peer not in ("127.0.0.1", "::1"):
+            return False
+        presented = request.headers.get("X-InRealm-Companion-Token", "")
+        try:
+            return hmac.compare_digest(presented.encode("ascii"), self.token.encode("ascii"))
+        except UnicodeEncodeError:
+            return False
+
+    async def _handle_poll(self, request: web.Request) -> web.Response:
+        try:
+            wait_s = min(15.0, max(0.0, float(request.query.get("wait", "10"))))
+        except ValueError:
+            wait_s = 10.0
+        try:
+            max_items = min(64, max(1, int(request.query.get("max", "32"))))
+        except ValueError:
+            max_items = 32
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + wait_s
+        while not self._queue and self._running:
+            self._event.clear()
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            try:
+                await asyncio.wait_for(self._event.wait(), timeout=min(remaining, 1.0))
+            except asyncio.TimeoutError:
+                pass
+        items = []
+        while self._queue and len(items) < max_items:
+            items.append(self._queue.popleft())
+        return web.json_response({"session_id": self.session_id, "commands": items})
+
+    async def _handle_event_post(self, request: web.Request) -> web.Response:
+        try:
+            envelope = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "invalid_json"}, status=400)
+        if not isinstance(envelope, dict) or envelope.get("v") != ENVELOPE_VERSION:
+            return web.json_response({"ok": False, "error": "invalid_envelope"}, status=400)
+        bridge_type = envelope.get("type")
+        payload = envelope.get("payload")
+        if not isinstance(bridge_type, str) or not isinstance(payload, dict):
+            return web.json_response({"ok": False, "error": "invalid_envelope"}, status=400)
+        event_type = COMPANION_BRIDGE_EVENT_MAP.get(bridge_type)
+        if event_type is None:
+            self._dropped_events += 1
+            return web.json_response({"ok": False, "error": "unsupported_event_type"}, status=400)
+        if self._forward_event is not None:
+            result = self._forward_event(event_type, payload, self.last_control_watcher())
+            ok = bool(await result) if inspect.isawaitable(result) else bool(result)
+        else:
+            ok = False
+        if ok:
+            self._forwarded_events += 1
+            return web.json_response({"ok": True})
+        return web.json_response({"ok": False, "error": "gateway_unavailable"}, status=503)
+
+    async def start(self) -> None:
+        app = web.Application(client_max_size=32 * 1024, middlewares=[_companion_auth_middleware])
+        app["bridge"] = self
+        app.router.add_get("/poll", self._handle_poll)
+        app.router.add_post("/events", self._handle_event_post)
+        self._runner = web.AppRunner(app)
+        await self._runner.setup()
+        # Bind strictly to IPv4 loopback; never 0.0.0.0 or a LAN address.
+        site = web.TCPSite(self._runner, "127.0.0.1", self.requested_port)
+        await site.start()
+        addresses = self._runner.addresses
+        self.port = int(addresses[0][1])
+        self._running = True
+        self._write_discovery_file()
+
+    def _write_discovery_file(self) -> None:
+        payload = {
+            "version": 1,
+            "host": "127.0.0.1",
+            "port": self.port,
+            "token": self.token,
+            "session_id": self.session_id,
+            "pid": os.getpid(),
+        }
+        tmp_path = self.discovery_path + f".tmp.{os.getpid()}"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle)
+            if os.name != "nt":
+                os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, self.discovery_path)
+            if os.name != "nt":
+                os.chmod(self.discovery_path, 0o600)
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+
+    def enqueue_control(
+        self, watcher_id: str, command: str, args: dict[str, Any], client_seq: int | None = None
+    ) -> bool:
+        if not self._running or command not in COMPANION_COMMANDS or not isinstance(args, dict) or not watcher_id:
+            return False
+        inner = json.dumps(
+            {"v": ENVELOPE_VERSION, "type": command, "payload": args},
+            ensure_ascii=False, allow_nan=False, separators=(",", ":"),
+        )
+        if len(inner.encode("utf-8")) > COMPANION_MAX_INNER_BYTES:
+            return False
+        if command == "move":
+            # Coalesce unpolled stick vectors from the same phone.
+            kept = [item for item in self._queue if not (item["from"] == watcher_id and item["type"] == "move")]
+            self._queue = collections.deque(kept)
+        while len(self._queue) >= self._queue_max:
+            self._queue.popleft()
+        self._seq += 1
+        item: dict[str, Any] = {"seq": self._seq, "from": watcher_id, "type": command, "raw": inner}
+        if client_seq is not None:
+            item["client_seq"] = client_seq
+        self._queue.append(item)
+        self._last_control_watcher = (watcher_id, time.monotonic())
+        self._event.set()
+        return True
+
+    def drop_watcher(self, watcher_id: str) -> None:
+        self._queue = collections.deque(item for item in self._queue if item["from"] != watcher_id)
+
+    def last_control_watcher(self) -> str | None:
+        if self._last_control_watcher is None:
+            return None
+        wid, ts = self._last_control_watcher
+        return wid if time.monotonic() - ts <= 30.0 else None
+
+    async def stop(self) -> None:
+        self._running = False
+        self._event.set()
+        if self._runner is not None:
+            await self._runner.cleanup()
+            self._runner = None
+        try:
+            with open(self.discovery_path, "r", encoding="utf-8") as handle:
+                current = json.load(handle)
+            if isinstance(current, dict) and current.get("token") == self.token:
+                os.unlink(self.discovery_path)
+        except (OSError, ValueError):
+            pass
+
+
 class StreamSidecar:
     def __init__(self, args: argparse.Namespace):
         self.args = args
@@ -633,6 +852,8 @@ class StreamSidecar:
                 raise SystemExit(f"error: {exc}") from exc
         self.api_base = args.api_base.rstrip("/")
         self._closed_remotely = False
+        self.loopback: CompanionLoopbackBridge | None = None
+        self.control_forwarded_count = 0
 
     # -- output -----------------------------------------------------------
 
@@ -651,7 +872,11 @@ class StreamSidecar:
             return json.loads(text) if text else {}
 
     async def create_session(self, http: aiohttp.ClientSession) -> None:
-        body = {"quality_preset": self.args.preset, "max_watchers": self.args.max_watchers}
+        body = {
+            "quality_preset": self.args.preset,
+            "max_watchers": self.args.max_watchers,
+            "allow_control": bool(self.args.allow_control),
+        }
         async with http.post(
             self.api_base + "/api/v1/stream/sessions",
             headers={"Accept": "application/json", "X-API-Key": self.args.owner_key},
@@ -691,6 +916,19 @@ class StreamSidecar:
         if ws is None or ws.closed:
             return
         await ws.send_str(json.dumps(frame, separators=(",", ":")))
+
+    async def _forward_companion_event(self, event_type: str, data: dict[str, Any], target: str | None) -> bool:
+        if self.ws is None or self.ws.closed or not self.session_id:
+            return False
+        payload: dict[str, Any] = {"event_type": event_type, "data": data}
+        if target:
+            payload["to"] = target
+        try:
+            await self.send({"v": ENVELOPE_VERSION, "type": "control_event", "payload": payload})
+            return True
+        except Exception as exc:
+            self.emit("companion_event_error", error=str(exc))
+            return False
 
     async def start_peer(self, watcher_id: str) -> None:
         old = self.peers.pop(watcher_id, None)
@@ -737,6 +975,8 @@ class StreamSidecar:
             return
         if message_type == "watcher_left":
             watcher_id = str(payload.get("watcher_id", ""))
+            if self.loopback is not None:
+                self.loopback.drop_watcher(watcher_id)
             peer = self.peers.pop(watcher_id, None)
             if peer is not None:
                 stats = await peer.emit_stats()
@@ -763,6 +1003,18 @@ class StreamSidecar:
             if peer is not None:
                 await peer.stop()
                 self.emit("watcher_bye", watcher_id=watcher_id)
+            return
+        if message_type == "control":
+            # Gateway already validated type/ranges/rate/allow_control; re-check
+            # the command allowlist locally before handing to loopback bridge.
+            command = payload.get("command")
+            args = payload.get("args")
+            watcher_id = str(payload.get("from", ""))
+            seq = payload.get("seq")
+            client_seq = seq if isinstance(seq, int) and not isinstance(seq, bool) else None
+            if self.loopback is not None and isinstance(command, str) and command in COMPANION_COMMANDS and isinstance(args, dict):
+                if self.loopback.enqueue_control(watcher_id, command, args, client_seq):
+                    self.control_forwarded_count += 1
             return
         if message_type == "set_quality":
             watcher_id = str(payload.get("from", ""))
@@ -803,16 +1055,40 @@ class StreamSidecar:
                 self.emit("fatal", error=str(exc))
                 return 1
 
+            companion_info: dict[str, Any] = {"enabled": False}
+            if self.args.allow_control:
+                token = self.args.companion_token or secrets.token_urlsafe(24)
+                self.loopback = CompanionLoopbackBridge(
+                    port=self.args.companion_port, token=token, session_id=self.session_id,
+                    forward_event=self._forward_companion_event,
+                    discovery_file=self.args.companion_discovery_file,
+                )
+                try:
+                    await self.loopback.start()
+                except Exception as exc:
+                    self.emit("fatal", error=f"companion loopback bind failed: {exc}")
+                    await self.close_session(http, revoke_viewers=True)
+                    self.loopback = None
+                    return 1
+                companion_info = {
+                    "enabled": True, "host": "127.0.0.1", "port": self.loopback.port,
+                    "discovery_file": self.loopback.discovery_path,
+                }
+
             self.emit(
                 "ready", session_id=self.session_id, watch_url=ticket["watch_url"],
                 ticket_expires_at=ticket["expires_at"], preset=self.preset,
                 capture={"source": self.capture.source, "width": self.capture.width,
                          "height": self.capture.height, "fps": self.capture.fps},
                 audio=None if self.audio_spec is None else {"source": self.audio_spec.source},
+                companion=companion_info,
             )
             if self.args.ready_file:
                 with open(self.args.ready_file, "w", encoding="utf-8") as handle:
-                    json.dump({"session_id": self.session_id, "watch_url": ticket["watch_url"]}, handle)
+                    json.dump({
+                        "session_id": self.session_id, "watch_url": ticket["watch_url"],
+                        "companion": companion_info,
+                    }, handle)
 
             try:
                 async with http.ws_connect(self.ws_url, heartbeat=20, max_msg_size=MAX_MESSAGE_BYTES) as ws:
@@ -859,13 +1135,16 @@ class StreamSidecar:
                 self.emit("signaling_error", error=str(exc))
 
             self.ws = None
+            if self.loopback is not None:
+                await self.loopback.stop()
+                self.loopback = None
             for watcher_id in list(self.peers):
                 peer = self.peers.pop(watcher_id)
                 self.last_stats[watcher_id] = await peer.emit_stats()
                 await peer.stop()
             await self.close_session(http, revoke_viewers=not self._closed_remotely)
             self.emit("summary", session_id=self.session_id, watchers_served=self.watchers_seen,
-                      stats=self.last_stats)
+                      control_forwarded=self.control_forwarded_count, stats=self.last_stats)
             return 0
 
 
@@ -904,9 +1183,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--duration", type=float, default=0.0, help="Auto close the session after N seconds")
     parser.add_argument("--exit-on-watcher-leave", action="store_true")
     parser.add_argument("--ready-file", default=None, help="Write session_id/watch_url JSON when ready")
+    parser.add_argument("--allow-control", action="store_true",
+                        help="Enable mobile touch control for this session and start a 127.0.0.1-only Companion bridge")
+    parser.add_argument("--companion-port", type=int, default=int(os.environ.get("INREALM_COMPANION_PORT", "18741")),
+                        help="Loopback TCP port for Viewer Companion polling (0 = ephemeral OS-assigned port)")
+    parser.add_argument("--companion-token", default=os.environ.get("INREALM_COMPANION_TOKEN", ""),
+                        help="Shared ASCII token (>=16 chars) for loopback HTTP auth (default: random per run)")
+    parser.add_argument("--companion-discovery-file", default=None,
+                        help="Path of 0600 JSON file with loopback port/token for the Viewer (default: tempdir)")
     args = parser.parse_args(argv)
     if not args.owner_key:
         parser.error("--owner-key or INREALM_OWNER_API_KEY is required")
+    if not (0 <= args.companion_port <= 65535):
+        parser.error("--companion-port must be between 0 and 65535")
+    if args.companion_token and (len(args.companion_token) < 16 or not args.companion_token.isascii()):
+        parser.error("--companion-token must be ASCII and at least 16 characters")
     resolve_preset(args.preset, args.size, args.fps)  # validate early
     return args
 

@@ -104,8 +104,33 @@ Events are emitted as JSON lines on stdout: `ready` (with `watch_url`),
 
 Each watcher needs its own ticket (`POST /api/v1/stream/sessions/{id}/view-tickets`)
 when `--max-watchers` > 1. `--size`/`--fps` overrides still apply on top of
-per-watcher presets when explicitly set. Remote touch/control transport and
-QR rendering remain follow-up phases.
+per-watcher presets when explicitly set. QR rendering remains a follow-up phase.
+
+## Optional mobile touch control (`--allow-control`)
+
+By default `--allow-control` is off: the session is watch-only on the Gateway and
+the Sidecar opens **zero** listening sockets.
+
+With `--allow-control`:
+
+1. The Sidecar creates its Gateway session with `allow_control: true`.
+2. It starts a loopback-only (`127.0.0.1`, never `0.0.0.0`) HTTP bridge on
+   `--companion-port` (default `18741`, `0` = OS-assigned port).
+3. A random 256-bit token (or `--companion-token`, ASCII >=16 chars) protects every
+   request via `X-InRealm-Companion-Token` so malicious web pages on the PC cannot
+   CSRF localhost into moving the avatar. The token is **never** printed to stdout.
+4. Port/token are written atomically to `--companion-discovery-file` (default
+   `<tempdir>/inrealm-companion-<pid>.json`) with mode `0600` and removed on clean exit.
+
+In the Firestorm Viewer (branch `migration/inrealm-firestorm-7.2.5`), read the discovery
+file, set `InRealmCompanionToken` and `InRealmCompanionPort` accordingly, and run the local
+chat command `/inrealm remote on` (`/inrealm remote off` to stop and return control to
+desktop). The Viewer polls `GET http://127.0.0.1:<port>/poll?wait=10` and posts Companion
+JSON envelopes to `POST http://127.0.0.1:<port>/events`. Protocol details:
+`docs/contracts/companion-loopback-control-v1.md`.
+
+Remote control never exposes Build/upload/delete/publish/rezz or payment: the Gateway,
+Sidecar and Companion Bridge all enforce non-authoring command allowlists.
 
 ## Tests
 
