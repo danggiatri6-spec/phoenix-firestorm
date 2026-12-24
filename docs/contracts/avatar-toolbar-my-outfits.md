@@ -10,6 +10,26 @@ The Avatar icon in the left-side toolbar opens **My Outfits**, a gallery for nat
 
 Second Life Inventory supports images on inventory items and folders. The user can upload an image as a folder image or select an existing inventory texture/snapshot. Linden Lab documents that this inventory-preview feature has no L$ upload charge and supports images up to 256x256. The Viewer must use the native folder-image mechanism rather than inventing a texture UUID sidecar or placing a fake preview item inside the outfit folder.
 
+## Definition: a complete Avatar Look, not a clothing set
+
+In this product, **Outfit means the complete saved Avatar appearance/equipment state** (a Full Avatar Look). It is not limited to garments, and the gallery must never be implemented as a clothing-only wardrobe.
+
+One Outfit is a single named, previewable, restorable set spanning all supported appearance and equipment categories:
+
+1. **Body foundation** — Shape, body/head shape components where separately represented, Skin, eyes, hair base and other native body appearance parts.
+2. **Skin and surface layers** — tattoos, universal wearable layers, alpha/physics layers, body and face details, and all other supported wearable texture layers.
+3. **Clothing** — every worn clothing wearable and layer, including tops, bottoms, underwear, jackets, gloves, socks and other garment types.
+4. **Footwear** — shoes, boots, sandals and any separately worn foot/leg components.
+5. **Hair and styling** — hair, eyebrows or other wearable styling components when represented as inventory wearables.
+6. **Accessories and attachments** — jewelry, glasses, hats, bags, held objects, HUDs and all other worn attachments, preserving attachment points and native link references.
+7. **Other native appearance state** — every additional wearable or appearance component that the SL Viewer exposes as part of the current worn state.
+
+The saved set must be treated as one complete look in the UI: one card, one preview, one name, one folder identity and one Wear/Replace action. The detail view may group its contents by the categories above, but users must not have to save or restore separate body, skin, clothing or shoe sub-outfits to reproduce the look.
+
+Do not silently downgrade a full-look Outfit into a clothing-only set. If a native SL inventory type or runtime state cannot be captured/restored by the standard outfit mechanism, explicitly identify it as unsupported or separately managed before saving, and document whether it is excluded from the restore operation.
+
+**Animation/AO clarification:** AO configuration, animation overrides, gestures, expression settings and viewer-only controls are not automatically assumed to be part of the native SL Outfit folder. If the product later offers a “Complete Look + Behavior” preset, it must label those additional settings separately and preserve the distinction between native SL inventory outfit contents and viewer-local preferences.
+
 ## Save the current look as an outfit
 
 The primary action is **Save Current Outfit**. Create one native SL outfit folder/set using the Viewer’s existing outfit mechanism and inventory links; do not duplicate wearable asset payloads.
