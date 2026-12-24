@@ -168,6 +168,19 @@ The next safe step is to compile this branch in a Firestorm build environment, r
 - Server-side parcel permission split (backend `inrealm2back`): scene instance reads (`GET /parcels/{id}/instances`) now only require authenticated SL identity so Players can render scenes, and return server-verified `canBuild`; new `GET /parcels/{id}/build-permission` endpoint reports `canBuild` to the Viewer. All instance write endpoints still enforce `_require_parcel_build_access`, which now checks `access.enabled` explicitly in code as well as SQL. The Viewer C++ does not yet poll `/build-permission` asynchronously to auto-switch `InRealmCreatorMode` — that binding and SL simulator native build rights still need live Viewer verification.
 - Validation run on Linux: `tests/creator_player_guard/run.sh` compiles and runs `test_policy.cpp` with `g++ -std=c++17 -Wall -Wextra -Werror` and runs `test_source_guards.py` (8 static source tests, all passing). Full Firestorm C++ files were **not** compiled (MSVC/Linux Firestorm toolchain unavailable here); runtime Player/Creator tests in a running Viewer remain required.
 
+### Viewer scene save/publish wiring fix (2026-12-24, standalone C++ + live HTTP wire verified; MSVC not compiled)
+
+- Fixed `InRealmSceneBuilder::saveAndPublishSceneAsync` (previously unreachable from UI/chat and broken in 5 ways):
+  - Status checks passed the outer LLSD result to `getStatusFromLLSD` instead of `result["http_result"]`, which read missing keys as 0 and reported every HTTP 4xx/5xx as success. Now checks the inner `http_result` map, `HttpStatus` and `success` boolean, and surfaces truncated `error_body` text.
+  - GLB upload called `putAndSuspend(LLSD(mp_bytes))`, which `LLSDSerialize::toXML` serializes instead of sending raw multipart bytes. Now sends raw `BufferArray` multipart via `postRawAndSuspend` to the new backend `POST /api/v1/scenes/{id}/assets/{asset_path:path}` route.
+  - Manifest emitted `kind` and `pendingUpload` keys (and fake placeholder `.glb` paths) rejected by Scene Pack v1 `validate_manifest`. `buildManifestJson` now emits only schema keys, ASCII-sanitized collision-free `assets/models/<stem>-<hash>.glb` paths, and codepoint-safe 160-char titles/names. Placeholder or cloud-only items without a local GLB are rejected up front with a clear message rather than failing after creating an empty scene.
+  - Publish used `POST` + `X-HTTP-Method-Override: PATCH` (backend returns 405) and ignored the result. Now calls `POST /api/v1/scenes/{id}/publish` and verifies returned `status == "published"`.
+  - Basename collisions between files from different folders are avoided via a deterministic FNV-1a path hash suffix in `inrealm_scene_pack_policy.h`.
+- Added `/inrealm save_scene [title]` chat command (also `/88 save_scene` or channel 88 `save_scene`), guarded by `InRealmCreatorMode`, reporting results via `SystemMessageTip`.
+- Declared previously undeclared Debug Settings entries in `settings.xml`: `InRealmCloudApiBase` (persisted), `InRealmGatewayToken` (persisted), `InRealmViewerSecret` (session-only, Persist=0) and `InRealmOwnerApiKey` (session-only Owner API key, Persist=0).
+- Backend companion endpoints live in `inrealm2back` commit `dbbfaa8` (`POST .../publish`, `POST .../unpublish`, `POST .../assets/{path}`).
+- Verification: `tests/scene_publish_guard/run.sh` (g++ C++17 `-Wall -Wextra -Werror` policy binary + 3 static source tests), 8 existing Creator/Player guard tests, and a live uvicorn HTTP wire test sending exact C++ `BufferArray` multipart bytes (create 201 -> asset POST 201 -> revision 201 -> publish 200 `published`). Full Viewer MSVC build and in-Viewer chat command test remain **not run**.
+
 ### Mobile Web stream audit (still not implemented end-to-end)
 
 Inspection of the current companion scaffold found:

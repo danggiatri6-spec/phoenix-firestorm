@@ -1,5 +1,6 @@
 #include "llviewerprecompiledheaders.h"
 #include "inrealm_scene_builder.h"
+#include "inrealm_scene_pack_policy.h"
 
 #include "llcorehttputil.h"
 #include "llcoros.h"
@@ -913,31 +914,42 @@ void InRealmSceneBuilder::renderAll(const std::array<float, 3>& /*camera_pos*/) 
 }
 
 std::string InRealmSceneBuilder::buildManifestJson(const std::string& scene_id, const std::string& title) const {
+    using namespace scene_pack;
     auto items = itemsSnapshot();
+    std::string clean_title = truncateUtf8Codepoints(title, 160);
+    if (isAllWhitespace(clean_title)) clean_title = "Untitled Scene";
+
     boost::json::object root;
     root["format"] = "inrealm-scene-pack";
     root["formatVersion"] = 1;
 
     boost::json::object sc;
-    sc["id"] = scene_id;
-    sc["title"] = title;
+    sc["id"] = scene_id.empty() ? "local_draft" : scene_id;
+    sc["title"] = clean_title;
     root["scene"] = sc;
 
     boost::json::array models_arr;
     for (const auto& item : items) {
-        boost::json::object m;
-        m["id"] = item.id;
-        m["name"] = item.name;
-        m["kind"] = item.kind;
+        std::string asset_path;
         if (!item.local_glb_path.empty()) {
-            std::string fname = std::filesystem::path(item.local_glb_path).filename().string();
-            m["asset"] = "assets/models/" + fname;
+            asset_path = modelAssetPathForLocalPath(item.local_glb_path);
         } else if (!item.cloud_asset_path.empty()) {
-            m["asset"] = item.cloud_asset_path;
+            asset_path = item.cloud_asset_path;
         } else {
-            m["asset"] = "assets/models/" + item.id + ".glb";
-            m["pendingUpload"] = true;
+            // Placeholders without a model asset are not valid Scene Pack models;
+            // saveAndPublishSceneAsync rejects them before creating a scene.
+            continue;
         }
+        if (!isValidModelAssetPath(asset_path)) continue;
+
+        std::string clean_name = truncateUtf8Codepoints(item.name.empty() ? item.id : item.name, 160);
+        if (isAllWhitespace(clean_name)) clean_name = item.id;
+        std::string model_id = item.id.empty() ? "obj" : item.id;
+
+        boost::json::object m;
+        m["id"] = model_id;
+        m["name"] = clean_name;
+        m["asset"] = asset_path;
         m["position"] = boost::json::array{item.position[0], item.position[1], item.position[2]};
         float half_yaw = item.rotation_deg[2] * (3.1415926535f / 180.0f) * 0.5f;
         m["rotation"] = boost::json::array{0.0, 0.0, std::sin(half_yaw), std::cos(half_yaw)};
@@ -974,13 +986,51 @@ void InRealmSceneBuilder::saveAndPublishSceneAsync(
     const std::string& title,
     std::function<void(bool, const std::string&)> callback)
 {
+    using namespace scene_pack;
+    const std::string api_base = normalizeApiBase(cloud_api_base);
     auto items = itemsSnapshot();
-    LLCoros::instance().launch("InRealmSaveAsSceneCoro", [this, cloud_api_base, api_key, title, items, callback]() {
-        LLCore::HttpOptions::ptr_t options = std::make_shared<LLCore::HttpOptions>();
-        options->setFollowRedirects(false);
+
+    auto fail_early = [&](const std::string& msg) {
+        if (callback) callback(false, msg);
+    };
+
+    if (api_base.empty() || api_key.empty()) {
+        fail_early("Configure InRealmCloudApiBase and a session InRealmOwnerApiKey before publishing.");
+        return;
+    }
+    if (items.empty()) {
+        fail_early("Cannot publish an empty scene. Add at least one GLB model first.");
+        return;
+    }
+
+    // Validate all model sources locally before creating an orphan draft on the server.
+    std::unordered_map<std::string, bool> local_paths;
+    for (const auto& item : items) {
+        if (!item.local_glb_path.empty()) {
+            if (!local_paths.count(item.local_glb_path)) {
+                std::ifstream probe(item.local_glb_path, std::ios::binary);
+                if (!probe.good()) {
+                    fail_early("Local GLB file is not readable: " + item.local_glb_path);
+                    return;
+                }
+                local_paths[item.local_glb_path] = true;
+            }
+        } else if (!item.cloud_asset_path.empty()) {
+            fail_early("Item " + item.id + " uses cloud asset " + item.cloud_asset_path +
+                       " without a local GLB source; attach a local GLB before publishing a new scene.");
+            return;
+        } else {
+            fail_early("Placeholder item " + item.id + " (" + item.kind + ") has no GLB asset and cannot be published to Scene Pack v1.");
+            return;
+        }
+    }
+
+    std::string clean_title = truncateUtf8Codepoints(title, 160);
+    if (isAllWhitespace(clean_title)) clean_title = "Untitled Scene";
+
+    LLCoros::instance().launch("InRealmSaveAsSceneCoro", [api_base, api_key, clean_title, local_paths, callback]() {
         LLCoreHttpUtil::HttpCoroutineAdapter::ptr_t adapter =
             std::make_shared<LLCoreHttpUtil::HttpCoroutineAdapter>("InRealmSceneBuilderSave", LLCore::HttpRequest::DEFAULT_POLICY_ID);
-        LLCore::HttpRequest::ptr_t req = std::make_shared<LLCore::HttpRequest>();
 
         auto makeHeaders = [&](const std::string& ct) {
             LLCore::HttpHeaders::ptr_t h = std::make_shared<LLCore::HttpHeaders>();
@@ -989,90 +1039,175 @@ void InRealmSceneBuilder::saveAndPublishSceneAsync(
             h->append("X-API-Key", api_key);
             return h;
         };
+        auto makeOptions = []() {
+            LLCore::HttpOptions::ptr_t opt = std::make_shared<LLCore::HttpOptions>();
+            opt->setFollowRedirects(false);
+            opt->setTimeout(120);
+            opt->setTransferTimeout(180);
+            return opt;
+        };
+        auto failStep = [&](const std::string& label, const LLSD& res) {
+            const std::string hk = LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS;
+            std::string detail;
+            if (res.isMap() && res.has(hk) && res[hk].isMap()) {
+                LLCore::HttpStatus st = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(res[hk]);
+                detail = st.toString();
+                if (res[hk].has("error_body")) {
+                    std::string body = res[hk]["error_body"].asString();
+                    if (!body.empty()) detail = body.size() > 300 ? body.substr(0, 300) + "..." : body;
+                }
+            }
+            if (callback) callback(false, label + " failed: " + detail);
+        };
+        auto httpOk = [](const LLSD& res) -> bool {
+            const std::string hk = LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS;
+            if (!res.isMap() || !res.has(hk) || !res[hk].isMap()) return false;
+            LLCore::HttpStatus st = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(res[hk]);
+            if (!st) return false;
+            return res[hk].has(LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS_SUCCESS) &&
+                   res[hk][LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS_SUCCESS].asBoolean();
+        };
+        auto rawBodyString = [](const LLSD& res) -> std::string {
+            const std::string rk = LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS_RAW;
+            if (!res.isMap() || !res.has(rk) || !res[rk].isBinary()) return "";
+            const LLSD::Binary& bin = res[rk].asBinary();
+            return std::string(reinterpret_cast<const char*>(bin.data()), bin.size());
+        };
+        auto toBuffer = [](const std::string& text) {
+            LLCore::BufferArray::ptr_t buf(new LLCore::BufferArray());
+            if (!text.empty()) buf->append(text.data(), text.size());
+            return buf;
+        };
 
-        // 1. POST /api/v1/scenes
+        // 1. POST /api/v1/scenes (Owner API key required)
         boost::json::object create_body;
-        create_body["title"] = title;
+        create_body["title"] = clean_title;
         create_body["visibility"] = "unlisted";
-        std::string create_str = boost::json::serialize(create_body);
-        LLCore::BufferArray::ptr_t buf1(new LLCore::BufferArray());
-        buf1->append(create_str.data(), create_str.size());
-        LLSD res1 = adapter->postRawAndSuspend(req, cloud_api_base + "/api/v1/scenes", buf1, options, makeHeaders("application/json"));
-        LLCore::HttpStatus st1 = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(res1);
-        if (!st1) {
-            if (callback) callback(false, "Create scene failed: " + st1.toString());
+        LLSD res1 = adapter->postRawAndSuspend(
+            std::make_shared<LLCore::HttpRequest>(),
+            api_base + "/api/v1/scenes",
+            toBuffer(boost::json::serialize(create_body)),
+            makeOptions(),
+            makeHeaders("application/json"));
+        if (!httpOk(res1)) {
+            failStep("Create scene", res1);
             return;
         }
-        const auto& bin1 = res1[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS_RAW].asBinary();
-        std::string json1(bin1.begin(), bin1.end());
         std::string scene_id;
         try {
-            auto v = boost::json::parse(json1);
-            if (v.is_object() && v.as_object().if_contains("id")) {
-                auto s = v.as_object().at("id").as_string();
-                scene_id.assign(s.c_str(), s.size());
+            auto v = boost::json::parse(rawBodyString(res1));
+            if (v.is_object()) {
+                const boost::json::value* idv = v.as_object().if_contains("id");
+                if (idv && idv->is_string()) {
+                    auto s = idv->as_string();
+                    scene_id.assign(s.c_str(), s.size());
+                }
             }
         } catch (...) {}
         if (scene_id.empty()) {
-            if (callback) callback(false, "Missing scene id in response");
+            if (callback) callback(false, "Create scene failed: response did not contain a valid scene id");
             return;
         }
 
-        // 2. Upload all unique local GLB files
-        std::unordered_map<std::string, bool> uploaded;
-        for (const auto& item : items) {
-            if (item.local_glb_path.empty() || uploaded[item.local_glb_path]) continue;
-            std::ifstream ifs(item.local_glb_path, std::ios::binary);
-            if (!ifs) continue;
-            std::vector<char> bytes((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-            std::string fname = std::filesystem::path(item.local_glb_path).filename().string();
+        // 2. Upload each unique local GLB via raw multipart POST (BufferArray, never LLSD XML).
+        for (const auto& kv : local_paths) {
+            const std::string& local_path = kv.first;
+            const std::string asset_rel = modelAssetPathForLocalPath(local_path);
+            const std::string fname = safeModelFileName(local_path);
 
-            const std::string boundary = "----InRealmBoundary7MA4YWxkTrZu0gW";
-            std::string head = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + fname + "\"\r\nContent-Type: model/gltf-binary\r\n\r\n";
-            std::string tail = "\r\n--" + boundary + "--\r\n";
-
-            std::vector<uint8_t> mp_bytes;
-            mp_bytes.reserve(head.size() + bytes.size() + tail.size());
-            mp_bytes.insert(mp_bytes.end(), head.begin(), head.end());
-            mp_bytes.insert(mp_bytes.end(), bytes.begin(), bytes.end());
-            mp_bytes.insert(mp_bytes.end(), tail.begin(), tail.end());
-
-            LLSD res_up = adapter->putAndSuspend(
-                req,
-                cloud_api_base + "/api/v1/scenes/" + scene_id + "/assets/assets/models/" + fname,
-                LLSD(mp_bytes),
-                options,
-                makeHeaders("multipart/form-data; boundary=" + boundary)
-            );
-            LLCore::HttpStatus st_up = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(res_up);
-            if (!st_up) {
-                if (callback) callback(false, "Upload " + fname + " failed: " + st_up.toString());
+            std::ifstream ifs(local_path, std::ios::binary);
+            if (!ifs) {
+                if (callback) callback(false, "GLB file became unreadable during upload: " + local_path);
                 return;
             }
-            uploaded[item.local_glb_path] = true;
+            std::vector<char> bytes((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+
+            const std::string boundary = "----InRealmBoundary7MA4YWxkTrZu0gW";
+            const std::string head = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + fname + "\"\r\nContent-Type: model/gltf-binary\r\n\r\n";
+            const std::string tail = "\r\n--" + boundary + "--\r\n";
+
+            LLCore::BufferArray::ptr_t mp(new LLCore::BufferArray());
+            mp->append(head.data(), head.size());
+            if (!bytes.empty()) mp->append(bytes.data(), bytes.size());
+            mp->append(tail.data(), tail.size());
+
+            LLSD res_up = adapter->postRawAndSuspend(
+                std::make_shared<LLCore::HttpRequest>(),
+                api_base + "/api/v1/scenes/" + scene_id + "/assets/" + asset_rel,
+                mp,
+                makeOptions(),
+                makeHeaders("multipart/form-data; boundary=" + boundary));
+            if (!httpOk(res_up)) {
+                failStep("Upload " + fname, res_up);
+                return;
+            }
         }
 
-        // 3. POST /api/v1/scenes/{id}/revisions
-        std::string manifest_str = buildManifestJson(scene_id, title);
-        std::string rev_body = "{\"manifest\":" + manifest_str + "}";
-        LLCore::BufferArray::ptr_t buf3(new LLCore::BufferArray());
-        buf3->append(rev_body.data(), rev_body.size());
-        LLSD res3 = adapter->postRawAndSuspend(req, cloud_api_base + "/api/v1/scenes/" + scene_id + "/revisions", buf3, options, makeHeaders("application/json"));
-        LLCore::HttpStatus st3 = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(res3);
-        if (!st3) {
-            if (callback) callback(false, "Create revision failed: " + st3.toString());
+        // 3. POST /api/v1/scenes/{id}/revisions with schema-clean manifest
+        const std::string manifest_str = buildManifestJson(scene_id, clean_title);
+        boost::json::value manifest_val;
+        try {
+            manifest_val = boost::json::parse(manifest_str);
+        } catch (const std::exception& e) {
+            if (callback) callback(false, std::string("Internal manifest JSON error: ") + e.what());
+            return;
+        }
+        if (!manifest_val.is_object()) {
+            if (callback) callback(false, "Internal manifest JSON is not an object");
+            return;
+        }
+        boost::json::object rev_obj;
+        rev_obj["manifest"] = std::move(manifest_val);
+        LLSD res3 = adapter->postRawAndSuspend(
+            std::make_shared<LLCore::HttpRequest>(),
+            api_base + "/api/v1/scenes/" + scene_id + "/revisions",
+            toBuffer(boost::json::serialize(rev_obj)),
+            makeOptions(),
+            makeHeaders("application/json"));
+        if (!httpOk(res3)) {
+            failStep("Create scene revision", res3);
+            return;
+        }
+        long long revision_number = 0;
+        try {
+            auto v3 = boost::json::parse(rawBodyString(res3));
+            if (v3.is_object()) {
+                const boost::json::value* rv = v3.as_object().if_contains("revision_number");
+                if (rv && rv->is_int64()) revision_number = rv->as_int64();
+            }
+        } catch (...) {}
+        if (revision_number < 1) {
+            if (callback) callback(false, "Create scene revision failed: missing revision_number in response");
             return;
         }
 
-        // 4. Publish scene (PATCH via X-HTTP-Method-Override)
-        std::string pub_body = "{\"status\":\"published\"}";
-        LLCore::BufferArray::ptr_t buf4(new LLCore::BufferArray());
-        buf4->append(pub_body.data(), pub_body.size());
-        auto pub_headers = makeHeaders("application/json");
-        pub_headers->append("X-HTTP-Method-Override", "PATCH");
-        adapter->postRawAndSuspend(req, cloud_api_base + "/api/v1/scenes/" + scene_id, buf4, options, pub_headers);
+        // 4. Publish via explicit POST action route (no X-HTTP-Method-Override).
+        LLSD res4 = adapter->postRawAndSuspend(
+            std::make_shared<LLCore::HttpRequest>(),
+            api_base + "/api/v1/scenes/" + scene_id + "/publish",
+            toBuffer("{}"),
+            makeOptions(),
+            makeHeaders("application/json"));
+        if (!httpOk(res4)) {
+            failStep("Publish scene", res4);
+            return;
+        }
+        bool published_ok = false;
+        try {
+            auto v4 = boost::json::parse(rawBodyString(res4));
+            if (v4.is_object()) {
+                const boost::json::value* sv = v4.as_object().if_contains("status");
+                published_ok = sv && sv->is_string() && sv->as_string() == "published";
+            }
+        } catch (...) {}
+        if (!published_ok) {
+            if (callback) callback(false, "Publish scene failed: server did not confirm status=published");
+            return;
+        }
 
-        if (callback) callback(true, "Saved & Published: " + scene_id);
+        if (callback) {
+            callback(true, "Saved & Published: " + scene_id + " (revision " + std::to_string(revision_number) + ")");
+        }
     });
 }
 

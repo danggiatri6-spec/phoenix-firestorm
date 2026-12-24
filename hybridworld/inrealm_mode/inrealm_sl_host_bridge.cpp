@@ -35,6 +35,8 @@
 #include <openssl/hmac.h>
 #include <openssl/rand.h>
 
+#include "inrealm_scene_pack_policy.h"
+
 namespace hybridworld::inrealm {
 
 void setLiveOceanWaveHeight(float h);
@@ -2579,6 +2581,30 @@ bool InRealmSlHostBridge::handleChatCommand(const std::string& utf8_text, int32_
         if (lower_verb == "stars" || verb == "星星")
         {
             if (iss >> val) liveEnvState().star_density = std::clamp(val, 0.0f, 2.0f);
+            return true;
+        }
+        if (lower_verb == "save_scene")
+        {
+            if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            {
+                showSystemTipSafe("InRealm: scene publishing requires Creator mode (Player mode is read-only).");
+                return true;
+            }
+            std::string title;
+            std::getline(iss, title);
+            while (!title.empty() && title.front() == ' ') title.erase(title.begin());
+            LLViewerRegion* region = gAgent.getRegion();
+            if (title.empty() && region)
+            {
+                title = region->getName() + " Scene";
+            }
+            const std::string api_base = scene_pack::normalizeApiBase(gSavedSettings.getString("InRealmCloudApiBase"));
+            const std::string owner_key = gSavedSettings.getString("InRealmOwnerApiKey");
+            scene_builder_.saveAndPublishSceneAsync(
+                api_base, owner_key, title,
+                [](bool ok, const std::string& msg) {
+                    showSystemTipSafe(std::string("InRealm: ") + (ok ? "" : "save failed - ") + msg);
+                });
             return true;
         }
         if (lower_verb == "save_env")
