@@ -84,3 +84,12 @@ The next safe step is to compile this branch in a Firestorm build environment, r
 - Blocked the `LLToolMgr` event API's `selectTool` operation in Player mode as well, so menu shortcuts and external tool-selection requests cannot silently switch into Focus/Move/Edit/Create/Land build tools.
 - Switching Creator off now calls Firestorm's native `leaveBuildMode()` cleanup before saving Player mode, so the toolset/camera/floater teardown follows the existing Viewer lifecycle.
 - Creator mode remains an additional application-level gate; parcel permissions and RLVa build restrictions remain in force in Creator mode.
+
+### Direct Tools-menu callback enforcement
+
+- Added a Player-mode guard to the separate `Tools.SelectTool` menu listener. This closes the direct menu path in addition to the `LLToolMgr` event API gate.
+- Guarded linked-part editing and linked-part/face cycling callbacks, and suppresses the corresponding next-part menu enable state in Player mode.
+- Routed Link and Unlink through Creator-mode-aware handlers; their enable callbacks now also return false in Player mode. This prevents the direct commit callbacks from bypassing the central Build-mode gate.
+- Ordinary non-editing Tools actions remain unchanged.
+- Commit: `98d707fc44b6d1442ca314536f2b25252023788d`.
+- Validation: source-level callback paths were inspected and updated. No Firestorm build or runtime test was run; compiler/API compatibility and in-viewer behavior remain unverified.
