@@ -64,6 +64,23 @@ Audited against Linden Lab's `secondlife/viewer` source at commit `768bd273fa740
 - `LLFloaterSimpleSnapshot::uploadThumbnail()` uploads through the `InventoryThumbnailUpload` capability, passing `category_id` for a folder. On success, the returned asset UUID is stored as the folder's thumbnail metadata. This is not the ordinary paid texture-upload path.
 - The same core files and functions exist in the Firestorm target branch, so this feature family is already present; do not port a second implementation over it.
 
+### Welcome Pack web-to-Viewer integration: confirmed command bridge
+
+The official Welcome Pack is not merely a read-only web page. The Viewer exposes a narrow, explicit application-URL bridge for the embedded picker:
+
+- The embedded browser is declared with `trusted_content="true"` in `floater_avatar_welcome_pack.xml`.
+- The official Viewer registers `secondlife:///app/wear_folder?folder_id=<UUID>` through `LLWearFolderHandler`. It resolves the folder in Inventory and invokes the native wear flow with replacement semantics (`append=false`).
+- `secondlife:///app/add_folder?folder_id=<UUID>` invokes the same native folder wear path with append semantics.
+- The matching handlers are implemented in `llappearancemgr.cpp`; they do not need a Welcome Pack cloud API to perform the actual wear operation once the folder is available in SL Inventory.
+- These commands use `UNTRUSTED_BLOCK`: the command dispatcher blocks them from untrusted browsers. They are intended for trusted in-Viewer content, not arbitrary external websites. Do not weaken this trust boundary to make a custom web catalog work.
+- The Viewer also exposes a `remove_folder` command; it should not be added to a new UI without confirming the exact intended behavior and user confirmation.
+
+This establishes the architectural contract: a catalog web app can present starter looks and ask the Viewer to wear/add a specific SL Inventory folder by its UUID, while the Viewer retains control of inventory lookup, permissions and appearance changes.
+
+**Source visibility limitation:** Linden Lab's hosted Welcome Pack web-app JavaScript/assets are not part of the public `secondlife/viewer` source tree inspected here. Therefore this audit confirms the Viewer-side URL commands and their security gates, but does not claim to have reverse-engineered the complete web app's internal API, request payloads, analytics, or catalog backend. The public Viewer source does not show a dedicated generic `postMessage`/JavaScript bridge for outfit operations; the confirmed integration is the trusted `secondlife:///app/` command route.
+
+Firestorm 7.2.5 retains the same `wear_folder` and `add_folder` handlers and the trusted embedded browser container, so this integration mechanism is already available in the target branch.
+
 ### Avatar Welcome Pack is a different subsystem
 
 - Official `llfloateravatarwelcomepack.cpp` creates an `LLMediaCtrl`, reads the `AvatarWelcomePack` setting, and navigates to the configured web URL.
