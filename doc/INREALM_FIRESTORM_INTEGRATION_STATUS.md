@@ -93,3 +93,11 @@ The next safe step is to compile this branch in a Firestorm build environment, r
 - Ordinary non-editing Tools actions remain unchanged.
 - Commit: `98d707fc44b6d1442ca314536f2b25252023788d`.
 - Validation: source-level callback paths were inspected and updated. No Firestorm build or runtime test was run; compiler/API compatibility and in-viewer behavior remain unverified.
+
+### Creator-only particle and GLTF authoring callbacks
+
+- Guarded the particle editor action and its menu-enable callback so Player mode cannot open the particle authoring floater.
+- Guarded the Advanced-menu GLTF scene Open, Save As, Upload Selection, and GLTF Asset Editor actions. These are authoring/import/export workflows; normal GLTF/PBR scene rendering remains available to Player mode.
+- This uses the existing Creator-mode setting and leaves Firestorm's media/CEF lifecycle untouched.
+- Commit: `e539dbcb5abd296857c76a0ef09e897664bbff70`.
+- Validation: source-level listener inspection only. No Firestorm compile or runtime test was run.
