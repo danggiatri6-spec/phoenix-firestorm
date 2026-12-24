@@ -1,7 +1,7 @@
 # InRealm on Firestorm 7.2.5 — integration status
 
 Target repository: `danggiatri6-spec/phoenix-firestorm`
-Target branch: `Firestorm_7.2.5`
+Target branch: `migration/inrealm-firestorm-7.2.5`
 Upstream baseline audited: `4ac201fdc56127de27de34567286885f4e75d194`
 
 ## Completed in this branch
@@ -50,3 +50,13 @@ The next safe step is to compile this branch in a Firestorm build environment, r
 - Added a guarded call in `indra/newview/llviewerdisplay.cpp` after the viewer reaches `STATE_STARTED`: it checks `InRealmSlHostBridge::instanceExists()` before accessing the singleton, then drains pending terrain GL deletes once per active display frame.
 - This avoids using `renderWorldPass()` merely for cleanup (that method has scene-render behavior and must remain a separate, explicit world-pass integration).
 - The call is after startup gating and within the normal display path, where the viewer's GL context is current. Minimized/background early-return paths do not drain until display resumes or final shutdown.
+
+
+## Player / Creator performance work — first pass
+
+- Confirmed that Firestorm's media framework already supports deferred media-source creation: `LLViewerMediaImpl::createMediaSource()` refuses to create a source while its priority is `PRIORITY_UNLOADED`. The Player design should use this existing lifecycle instead of disabling or removing CEF globally.
+- Confirmed that `LLAppViewer::init()` creates the `LLVoiceClient` singleton and `LLVoiceClient::init()` initializes the WebRTC client object. This is distinct from starting a voice session or microphone capture; future lazy-start work must target connection/device activation, not remove the core voice singleton.
+- Confirmed that `LLInventoryModelBackgroundFetch` documents the existing login-time background inventory hierarchy fetch. Inventory optimization is deferred until its AISv3/link/current-outfit/HUD behavior can be preserved and tested.
+- Fixed `InRealmSlHostBridge::renderWorldPass()`: when the mode is Standard SL, it now stops after audio-state coordination and does not render cached InRealm scene geometry. This prevents stale InRealm content from continuing to draw after leaving the mode.
+- This is a narrow correctness fix, not the completed Player/Creator mode system. No CEF process suppression, inventory fetch change, voice connection change, Creator menu gating, or Player graphics preset is claimed as implemented.
+- Commit: `07d8d5e67b75f04dee3d513ed0367ee1c55cd5d0`.
