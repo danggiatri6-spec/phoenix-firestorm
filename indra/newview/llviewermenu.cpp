@@ -3988,7 +3988,30 @@ class LLInRealmToggleCreatorMode : public view_listener_t
         gSavedSettings.setBOOL("InRealmCreatorMode", creator_mode);
         if (!creator_mode)
         {
+            // Leave the active toolset first so camera/tool state is restored
+            // through Firestorm's normal Build-mode lifecycle.
             LLToolMgr::getInstance()->leaveBuildMode();
+
+            // Close every Creator-only floater that may have been opened before
+            // switching modes. Handler guards remain the second line of defense;
+            // this prevents stale authoring UI from remaining interactive/visible.
+            static const char* creator_floaters[] =
+            {
+                "build",
+                "build_options",
+                "bulk_upload",
+                "gltf_asset_editor",
+                "material_editor",
+                "live_material_editor",
+                "script_colors",
+                "upload_model",
+                "upload_script"
+            };
+
+            for (const char* floater_name : creator_floaters)
+            {
+                LLFloaterReg::hideInstance(floater_name);
+            }
         }
         return true;
     }
