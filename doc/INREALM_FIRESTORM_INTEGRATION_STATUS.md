@@ -76,3 +76,10 @@ The next safe step is to compile this branch in a Firestorm build environment, r
 - Guarded the main object-build, GLTF material-edit, land-build, and land-edit command paths. Player-mode calls are safely ignored before camera/tool state is changed.
 - Added a final guard in `LLFloaterTools::onOpen()` so direct floater invocations cannot keep the Build tools open in Player mode.
 - This is a functional access/lifecycle gate, not yet a complete performance profile: it prevents opening the main Build floater and those known entry paths, but does not yet defer every creator subsystem or unload already initialized shared libraries.
+
+
+### Central Build-mode enforcement
+
+- Added the Player/Creator check to `LLToolMgr::canEdit()`, `buildEnabledOrActive()`, `toggleBuildMode()`, and `enterBuildMode()`. This covers the normal Build menu toggle and the keyboard shortcut path, not only object/land context-menu actions.
+- Switching Creator off now calls Firestorm's native `leaveBuildMode()` cleanup before saving Player mode, so the toolset/camera/floater teardown follows the existing Viewer lifecycle.
+- Creator mode remains an additional application-level gate; parcel permissions and RLVa build restrictions remain in force in Creator mode.
