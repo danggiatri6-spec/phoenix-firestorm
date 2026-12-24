@@ -42,3 +42,11 @@ The next safe step is to compile this branch in a Firestorm build environment, r
 - No Windows/MSVC, macOS, or Linux compile has been run. No GitHub Actions workflow run was associated with the latest commit.
 - The Firestorm render integration must call the bridge world pass consistently for deferred terrain deletion to drain during normal operation; this call path still needs to be wired and verified.
 - Audio coordination, viewer singleton shutdown order, parcel callback teardown, and full login/teleport/parcel-crossing regression remain open.
+
+
+## Deferred terrain deletion render-loop hook
+
+- Added `InRealmSlHostBridge::processPendingGpuDeletes()` as a narrow operation that does not render scene content.
+- Added a guarded call in `indra/newview/llviewerdisplay.cpp` after the viewer reaches `STATE_STARTED`: it checks `InRealmSlHostBridge::instanceExists()` before accessing the singleton, then drains pending terrain GL deletes once per active display frame.
+- This avoids using `renderWorldPass()` merely for cleanup (that method has scene-render behavior and must remain a separate, explicit world-pass integration).
+- The call is after startup gating and within the normal display path, where the viewer's GL context is current. Minimized/background early-return paths do not drain until display resumes or final shutdown.
