@@ -97,6 +97,7 @@ set(viewer_SOURCE_FILES
     ../../hybridworld/companion/inrealm_companion_bridge.cpp
     ../../hybridworld/companion/inrealm_clean_feed_controller.cpp
     ../../hybridworld/companion/inrealm_companion_sl_adapter.cpp
+    ../../hybridworld/companion/inrealm_local_transport.cpp
     alfloaterregiontracker.cpp
     animationexplorer.cpp
     ao.cpp

@@ -28,6 +28,7 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "fsnearbychathub.h"
+#include "../../hybridworld/inrealm_mode/inrealm_sl_host_bridge.h"
 
 #include "chatbar_as_cmdline.h"
 #include "fscommon.h"
@@ -103,6 +104,17 @@ void really_send_chat_from_viewer(const std::string& utf8_out_text, EChatType ty
 
 void send_chat_from_viewer(std::string utf8_out_text, EChatType type, S32 channel)
 {
+    // Local operator bridge commands ("/inrealm ..." on channel 0 or channel 88 input)
+    // are handled locally and never broadcast to nearby chat or SL network.
+    // Remote mobile chat (InRealmCompanionSlAdapter::sendChat) rejects leading '/' so
+    // a phone user cannot invoke these local admin/viewer commands.
+    if (type == CHAT_TYPE_NORMAL && (channel == 0 || channel == 88)
+        && hybridworld::inrealm::InRealmSlHostBridge::instanceExists()
+        && hybridworld::inrealm::InRealmSlHostBridge::instance().handleChatCommand(utf8_out_text, channel))
+    {
+        return;
+    }
+
     // Only process chat messages (ie not CHAT_TYPE_START, CHAT_TYPE_STOP, etc)
     if ( (rlv_handler_t::isEnabled()) && ( (CHAT_TYPE_WHISPER == type) || (CHAT_TYPE_NORMAL == type) || (CHAT_TYPE_SHOUT == type) ) )
     {

@@ -16,6 +16,9 @@
 #include "llsurface.h"
 #include "lluri.h"
 #include "llviewercontrol.h"
+#include "../companion/inrealm_companion_bridge.h"
+#include "../companion/inrealm_local_transport.h"
+#include "../companion/inrealm_companion_control_policy.h"
 #include "llviewerobject.h"
 #include "llviewerparcelmgr.h"
 #include "llviewerregion.h"
@@ -872,6 +875,10 @@ void InRealmSlHostBridge::initialize(
 
 void InRealmSlHostBridge::shutdown()
 {
+    // Tear down remote mobile control before releasing bridge resources:
+    // DesktopLocal first (releases movement flags), then stop loopback transport.
+    hybridworld::companion::InRealmCompanionBridge::getInstance().stopTransport();
+    hybridworld::companion::InRealmCompanionBridge::getInstance().setTransport(nullptr);
     ++lifecycle_generation_;
     ++parcel_request_generation_;
     if (avatar_name_conn_.connected()) avatar_name_conn_.disconnect();
@@ -2513,6 +2520,76 @@ bool InRealmSlHostBridge::handleChatCommand(const std::string& utf8_text, int32_
         LLStringUtil::toLower(lower_verb);
 
         float val = 0.0f;
+        if (lower_verb == "remote" || lower_verb == "companion")
+        {
+            std::string sub;
+            iss >> sub;
+            LLStringUtil::toLower(sub);
+            auto& bridge = hybridworld::companion::InRealmCompanionBridge::getInstance();
+
+            if (sub == "off" || sub == "stop")
+            {
+                // Order contract: DesktopLocal (release keys) -> stopTransport -> setTransport(nullptr)
+                bridge.setControlMode(hybridworld::companion::ViewerControlMode::DesktopLocal);
+                bridge.stopTransport();
+                bridge.setTransport(nullptr);
+                showSystemTipSafe("InRealm remote control stopped (DesktopLocal active).");
+                return true;
+            }
+            if (sub == "status" || sub.empty())
+            {
+                showSystemTipSafe(std::string("InRealm remote control: ")
+                    + (bridge.isMobileStreamActive() ? "ON" : "OFF (DesktopLocal)")
+                    + (bridge.isConnected() ? ", loopback connected" : ", loopback not connected"));
+                return true;
+            }
+            if (sub == "on" || sub == "start")
+            {
+                int port = gSavedSettings.getInteger("InRealmCompanionPort");
+                std::string token = gSavedSettings.getString("InRealmCompanionToken");
+                int explicit_port = 0;
+                std::string arg;
+                if (iss >> arg)
+                {
+                    // Accept: remote on <token> OR remote on <port> <token>
+                    if (arg.find_first_not_of("0123456789") == std::string::npos)
+                    {
+                        try { explicit_port = std::stoi(arg); } catch(...) { explicit_port = 0; }
+                        iss >> token;
+                    }
+                    else
+                    {
+                        token = arg;
+                    }
+                }
+                if (explicit_port > 0 && explicit_port <= 65535) port = explicit_port;
+                if (port <= 0 || port > 65535
+                    || !hybridworld::companion::policy::isValidLoopbackToken(token))
+                {
+                    showSystemTipSafe("Usage: /inrealm remote on <port> <token> (token >= 16 printable ASCII chars).");
+                    return true;
+                }
+
+                bridge.setControlMode(hybridworld::companion::ViewerControlMode::DesktopLocal);
+                bridge.stopTransport();
+                auto transport = std::make_unique<hybridworld::companion::InRealmLocalLoopbackTransport>(token);
+                bridge.setTransport(std::move(transport));
+                if (!bridge.startTransport(static_cast<uint16_t>(port)))
+                {
+                    bridge.setControlMode(hybridworld::companion::ViewerControlMode::DesktopLocal);
+                    bridge.stopTransport();
+                    bridge.setTransport(nullptr);
+                    showSystemTipSafe("InRealm remote control failed to start (check port/token).");
+                    return true;
+                }
+                bridge.setControlMode(hybridworld::companion::ViewerControlMode::MobileWebStream);
+                showSystemTipSafe("InRealm remote control enabled on 127.0.0.1 port " + std::to_string(port) + ".");
+                return true;
+            }
+            showSystemTipSafe("Remote commands: /inrealm remote on [port] <token> | /inrealm remote off | /inrealm remote status");
+            return true;
+        }
+
         if (lower_verb == "wave" || verb == "波浪")
         {
             if (iss >> val) setLiveOceanWaveHeight(std::clamp(val, 0.0f, 2.0f));
