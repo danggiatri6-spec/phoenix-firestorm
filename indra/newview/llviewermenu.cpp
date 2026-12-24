@@ -3965,10 +3965,28 @@ void handle_toggle_flycam()
     LLViewerJoystick::getInstance()->toggleFlycam();
 }
 
+class LLInRealmToggleCreatorMode : public view_listener_t
+{
+    bool handleEvent(const LLSD& userdata)
+    {
+        const bool creator_mode = !gSavedSettings.getBOOL("InRealmCreatorMode");
+        gSavedSettings.setBOOL("InRealmCreatorMode", creator_mode);
+        if (!creator_mode && gFloaterTools)
+        {
+            gFloaterTools->closeFloater();
+        }
+        return true;
+    }
+};
+
 class LLObjectBuild : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+        {
+            return true;
+        }
         if (gAgentCamera.getFocusOnAvatar() && !LLToolMgr::getInstance()->inEdit() && gSavedSettings.getBOOL("EditCameraMovement") )
         {
             // zoom in if we're looking at the avatar
@@ -4027,6 +4045,11 @@ void update_camera()
 
 void handle_object_edit()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return;
+    }
+
     update_camera();
 
     LLFloaterReg::showInstance("build");
@@ -4048,6 +4071,11 @@ void handle_object_edit()
 
 void handle_object_edit_gltf_material()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return;
+    }
+
     if (!LLFloaterReg::instanceVisible("build"))
     {
         handle_object_edit(); // does update_camera();
@@ -4139,6 +4167,11 @@ class LLLandBuild : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+        {
+            return true;
+        }
+
         LLViewerParcelMgr::getInstance()->deselectLand();
 
         if (gAgentCamera.getFocusOnAvatar() && !LLToolMgr::getInstance()->inEdit() && gSavedSettings.getBOOL("EditCameraMovement") )
@@ -9113,6 +9146,11 @@ class LLLandEdit : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+        {
+            return true;
+        }
+
         if (gAgentCamera.getFocusOnAvatar() && gSavedSettings.getBOOL("EditCameraMovement") )
         {
             // zoom in if we're looking at the avatar
@@ -13343,6 +13381,7 @@ void initialize_menus()
     enable.add("Avatar.EnableFreezeEject", boost::bind(&enable_freeze_eject, _2));
 
     // Object pie menu
+    view_listener_t::addMenu(new LLInRealmToggleCreatorMode(), "InRealm.ToggleCreatorMode");
     view_listener_t::addMenu(new LLObjectBuild(), "Object.Build");
     commit.add("Object.Touch", boost::bind(&handle_object_touch));
     commit.add("Object.ShowOriginal", boost::bind(&handle_object_show_original));
