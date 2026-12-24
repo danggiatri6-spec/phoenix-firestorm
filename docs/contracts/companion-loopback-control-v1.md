@@ -28,7 +28,7 @@ Scope: Sidecar (external Python process) <-> Firestorm Viewer Companion Bridge o
 ### `POST /events`
 
 - Body is a native Companion envelope produced by `InRealmCompanionBridge` (`transport_->sendJson`), e.g. `{"v":1,"type":"pick_result","payload":{"object_id":"...","name":"Cube"}}`.
-- Sidecar maps `pick_result`/`world_state`/`chat_event`/`control_ack` (`control_result` -> `control_ack`) to Gateway `control_event`. Other bridge types (e.g. `radar`) return HTTP 400 without crashing.
+- Sidecar maps `pick_result`/`world_state`/`chat_event` (`chat` -> `chat_event`)/`control_ack` (`control_result` -> `control_ack`) to Gateway `control_event`. Other bridge types (e.g. `radar`) return HTTP 400 without crashing.
 - Destination watcher: most recent watcher who sent a control command in the last 30s, otherwise broadcast to all session watchers.
 - Response `{"ok":true}` on 200, `{"ok":false,"error":"gateway_unavailable"}` on 503 (Viewer treats events as best-effort and never blocks main thread).
 
