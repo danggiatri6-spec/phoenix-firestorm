@@ -260,7 +260,6 @@ void LLToolMgr::setCurrentTool( LLTool* tool )
             || tool == LLToolCompCreate::getInstance()
             || tool == LLToolBrushLand::getInstance()
             || tool == LLToolFace::getInstance()
-            || tool == LLToolFocus::getInstance()
             || tool == LLToolSelectLand::getInstance()))
     {
         tool = LLToolPie::getInstance();
