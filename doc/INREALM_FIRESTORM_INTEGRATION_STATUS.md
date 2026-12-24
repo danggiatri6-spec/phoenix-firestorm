@@ -156,3 +156,16 @@ The next safe step is to compile this branch in a Firestorm build environment, r
 - Creator → Player also explicitly restores `gBasicToolset` and selects `LLToolPie`, including the case where the Build floater was already hidden and `leaveBuildMode()` therefore returned early.
 - Commits: `0a53097ba85b2198acaf5c1ae87ff4921ede6b17`, `ad0b92092d0e64fb1f9620e41da177e56dc48ff3`.
 - Validation: checked the tool classes against the existing includes and tool registrations in `lltoolmgr.cpp`; source review only. Build and runtime interaction tests remain required.
+
+
+### Mobile Web stream audit (still not implemented end-to-end)
+
+Inspection of the current companion scaffold found:
+
+- `InRealmCompanionBridge` defaults to `NullCompanionTransport`; no concrete WebSocket/WebRTC transport implementation was found in the companion directory.
+- No Viewer lifecycle call to `startTransport()` was found in `llappviewer.cpp`, `llviewerdisplay.cpp`, `llviewerwindow.cpp`, or `llstartup.cpp`.
+- The companion bridge carries JSON control/state messages only. No continuous frame capture, hardware video encoder, WebRTC publisher, media relay/SFU, or browser-side live player is wired.
+- The SL adapter deliberately leaves object actions, chat send, and quality changes unimplemented; these handlers currently fail closed or do nothing.
+- Therefore the existing companion classes are a protocol/control scaffold, not a working mobile video stream. Do not mark mobile streaming complete based on these files.
+
+Required implementation sequence: (1) choose and document the media transport/deployment boundary; (2) implement authenticated stream-session creation and short-lived publish/view tokens; (3) implement Viewer frame capture and hardware/software encoding with bounded CPU/GPU cost; (4) connect to a WebRTC-compatible media relay; (5) implement the mobile browser player and reconnect/quality handling; (6) wire mobile control only after role/permission checks; (7) test LAN, NAT/TURN, mobile Safari/Chrome, and multiple viewers.
