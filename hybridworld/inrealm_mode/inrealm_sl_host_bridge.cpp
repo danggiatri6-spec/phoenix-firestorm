@@ -8,6 +8,7 @@
 #include "llcorehttputil.h"
 #include "llcoros.h"
 #include "llenvironment.h"
+#include "lldir.h"
 #include "llgl.h"
 #include "llglslshader.h"
 #include "llnotificationsutil.h"
@@ -2593,24 +2594,50 @@ bool InRealmSlHostBridge::handleChatCommand(const std::string& utf8_text, int32_
                 std::string words;
                 while (iss >> word) { words += " " + word; }
 
-                std::string script = gSavedSettings.getString("InRealmStreamSidecarScript");
-                if (script.empty())
+                // Prefer packaged Sidecar bundled next to the Viewer executable (`<exe_dir>/sidecar/`),
+                // then source-tree relative paths (dev builds). A frozen `inrealm-stream-sidecar(.exe)`
+                // executable is preferred over the Python script (no system Python needed).
+                std::string exe_dir = gDirUtilp ? gDirUtilp->getExecutableDir() : std::string();
+                while (!exe_dir.empty() && (exe_dir.back() == '/' || exe_dir.back() == '\\')) exe_dir.pop_back();
+                std::vector<std::string> sidecar_roots;
+                if (!exe_dir.empty())
                 {
-                    const char* candidates[] = {
-                        "hybridworld/companion/sidecar/inrealm_stream_sidecar.py",
-                        "../hybridworld/companion/sidecar/inrealm_stream_sidecar.py",
-                        "../../hybridworld/companion/sidecar/inrealm_stream_sidecar.py",
-                        "../../../hybridworld/companion/sidecar/inrealm_stream_sidecar.py"
-                    };
-                    for (const char* candidate : candidates)
+                    sidecar_roots.push_back(exe_dir + "/sidecar");
+                    sidecar_roots.push_back(exe_dir + "/../sidecar");
+                }
+                sidecar_roots.push_back("sidecar");
+                sidecar_roots.push_back(".");
+                sidecar_roots.push_back("hybridworld/companion/sidecar");
+                sidecar_roots.push_back("../hybridworld/companion/sidecar");
+                sidecar_roots.push_back("../../hybridworld/companion/sidecar");
+                sidecar_roots.push_back("../../../hybridworld/companion/sidecar");
+
+                std::string frozen_exe;
+#ifdef _WIN32
+                const std::string frozen_name = "inrealm-stream-sidecar.exe";
+#else
+                const std::string frozen_name = "inrealm-stream-sidecar";
+#endif
+                for (const auto& root : sidecar_roots)
+                {
+                    const std::string candidate = root + "/" + frozen_name;
+                    std::ifstream probe(candidate, std::ios::binary);
+                    if (probe.good()) { frozen_exe = candidate; break; }
+                }
+
+                std::string script = gSavedSettings.getString("InRealmStreamSidecarScript");
+                if (frozen_exe.empty() && script.empty())
+                {
+                    for (const auto& root : sidecar_roots)
                     {
+                        const std::string candidate = root + "/inrealm_stream_sidecar.py";
                         std::ifstream probe(candidate);
                         if (probe.good()) { script = candidate; break; }
                     }
                 }
-                if (script.empty())
+                if (frozen_exe.empty() && script.empty())
                 {
-                    showSystemTipSafe("Stream Sidecar script not found; set InRealmStreamSidecarScript path first.");
+                    showSystemTipSafe("Stream Sidecar not found in packaged sidecar/ folder or repo; set InRealmStreamSidecarScript path first.");
                     return true;
                 }
 
@@ -2658,8 +2685,15 @@ bool InRealmSlHostBridge::handleChatCommand(const std::string& utf8_text, int32_
                 const std::string base_tmp = temp_dir + "/stream-" + tag;
 
                 hybridworld::companion::policy::SidecarLaunchSpec spec;
-                spec.python_path = python_bin;
-                spec.script_path = script;
+                if (!frozen_exe.empty())
+                {
+                    spec.frozen_exe_path = frozen_exe;
+                }
+                else
+                {
+                    spec.python_path = python_bin;
+                    spec.script_path = script;
+                }
                 spec.api_base = api_base;
                 spec.owner_key = owner_key; // env only; never in argv or logs
                 spec.source = source;
@@ -2691,7 +2725,8 @@ bool InRealmSlHostBridge::handleChatCommand(const std::string& utf8_text, int32_
                 }
                 else
                 {
-                    showSystemTipSafe("InRealm stream Sidecar failed to start (check settings or already running).");
+                    const std::string err = sidecar_host.lastErrorSummary();
+                    showSystemTipSafe(err.empty() ? "InRealm stream Sidecar failed to start (already running or invalid config)." : ("Sidecar start failed: " + err));
                 }
                 return true;
             }

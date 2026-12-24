@@ -219,6 +219,9 @@ void InRealmCompanionSlAdapter::sendChat(const MobileChatSendCommand& c)
 {
     if(!InRealmCompanionBridge::getInstance().isMobileStreamActive()) return;
     if(!policy::isValidSendChat(c.channel, c.target_id, c.text)) return;
+    // Remote mobile control is limited to public nearby chat (channel 0) only:
+    // no arbitrary object/group channels and no IM/private channels.
+    if(c.channel != "" && c.channel != "local" && c.channel != "0") return;
     // Fail closed for targeted/private sends until whisper-IM plumbing is verified:
     // never broadcast publicly text that the sender intended for one target.
     if(!c.target_id.empty()) return;

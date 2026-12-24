@@ -16,6 +16,7 @@ namespace hybridworld::companion::policy
 {
 struct SidecarLaunchSpec
 {
+    std::string frozen_exe_path; // optional standalone bundled Sidecar executable (no Python needed)
     std::string python_path;
     std::string script_path;
     std::string api_base;
@@ -57,10 +58,18 @@ inline bool validateSidecarLaunchSpec(const SidecarLaunchSpec& s, std::string* r
         if (reason) *reason = msg;
         return false;
     };
-    if (s.python_path.empty() || containsControlOrSpace(s.python_path, true))
-        return fail("invalid python_path");
-    if (s.script_path.empty() || containsControlOrSpace(s.script_path, true))
-        return fail("invalid script_path");
+    if (!s.frozen_exe_path.empty())
+    {
+        if (containsControlOrSpace(s.frozen_exe_path, true))
+            return fail("invalid frozen_exe_path");
+    }
+    else
+    {
+        if (s.python_path.empty() || containsControlOrSpace(s.python_path, true))
+            return fail("invalid python_path");
+        if (s.script_path.empty() || containsControlOrSpace(s.script_path, true))
+            return fail("invalid script_path");
+    }
     if (s.api_base.size() < 8 || containsControlOrSpace(s.api_base, false))
         return fail("invalid api_base chars");
     if (s.api_base.rfind("http://", 0) != 0 && s.api_base.rfind("https://", 0) != 0)
@@ -80,8 +89,10 @@ inline bool validateSidecarLaunchSpec(const SidecarLaunchSpec& s, std::string* r
 
 inline std::vector<std::string> buildSidecarArgv(const SidecarLaunchSpec& s, bool allow_control)
 {
-    std::vector<std::string> args = {
-        s.python_path, s.script_path,
+    std::vector<std::string> args = s.frozen_exe_path.empty()
+        ? std::vector<std::string>{ s.python_path, s.script_path }
+        : std::vector<std::string>{ s.frozen_exe_path };
+    std::vector<std::string> rest = {
         "--api-base", s.api_base,
         "--source", s.source,
         "--preset", s.preset,
@@ -94,11 +105,42 @@ inline std::vector<std::string> buildSidecarArgv(const SidecarLaunchSpec& s, boo
     if (!s.window_title.empty()) { args.push_back("--window-title"); args.push_back(s.window_title); }
     if (allow_control)
     {
-        args.push_back("--allow-control");
-        args.push_back("--companion-port");
-        args.push_back("0"); // OS-assigned free port on 127.0.0.1
+        rest.push_back("--allow-control");
+        rest.push_back("--companion-port");
+        rest.push_back("0"); // OS-assigned free port on 127.0.0.1
     }
+    for (auto& r : rest) args.push_back(std::move(r));
     return args;
+}
+
+inline std::vector<std::string> buildSidecarPreflightArgv(const SidecarLaunchSpec& s)
+{
+    if (!s.frozen_exe_path.empty()) return { s.frozen_exe_path, "--check-deps" };
+    return { s.python_path, s.script_path, "--check-deps" };
+}
+
+// Strict token check for `"ok": true` in --check-deps JSON output (never accepts `"ok":false`).
+inline bool sidecarPreflightJsonOk(std::string_view text)
+{
+    if (text.size() > 65536) return false;
+    const std::string key = "\"ok\"";
+    std::size_t pos = 0;
+    while ((pos = text.find(key, pos)) != std::string_view::npos)
+    {
+        std::size_t i = pos + key.size();
+        while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r')) ++i;
+        if (i >= text.size() || text[i] != ':') { pos += key.size(); continue; }
+        ++i;
+        while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r')) ++i;
+        if (text.compare(i, 4, "true") == 0)
+        {
+            const std::size_t end = i + 4;
+            if (end >= text.size() || !((text[end] >= 'a' && text[end] <= 'z') || (text[end] >= 'A' && text[end] <= 'Z') || text[end] == '_'))
+                return true;
+        }
+        pos += key.size();
+    }
+    return false;
 }
 
 inline std::string quoteWindowsArg(const std::string& arg)

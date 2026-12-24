@@ -76,6 +76,34 @@ int main()
     assert(!parseCompanionDiscovery("{\"version\":1,\"host\":\"127.0.0.1\",\"port\":34567,\"token\":\"" + tok + "\",\"pid\":4321} trailing", 4321, got_tok, got_port));
     assert(!parseCompanionDiscovery("", 4321, got_tok, got_port));
 
+
+    // Frozen sidecar executable mode: no python/script needed, argv[0] is frozen exe, key never in argv.
+    SidecarLaunchSpec frozen;
+    frozen.frozen_exe_path = "C:\\Program Files\\InRealm\\sidecar\\inrealm-stream-sidecar.exe";
+    frozen.api_base = "https://api.inrealm.cc";
+    frozen.owner_key = "SECRET_OWNER_KEY_MUST_NOT_APPEAR_IN_ARGV";
+    frozen.source = "gdigrab";
+    frozen.ready_file = "C:\\Temp\\r.json";
+    frozen.discovery_file = "C:\\Temp\\d.json";
+    frozen.log_file = "C:\\Temp\\s.log";
+    assert(validateSidecarLaunchSpec(frozen, &reason));
+    auto fargv = buildSidecarArgv(frozen, true);
+    assert(fargv.size() >= 3 && fargv[0] == frozen.frozen_exe_path);
+    assert(!containsArg(fargv, "python") && !containsArg(fargv, ".py"));
+    assert(!containsArg(fargv, "SECRET_OWNER_KEY"));
+    assert(buildSidecarPreflightArgv(frozen).back() == "--check-deps");
+    assert(buildSidecarPreflightArgv(frozen)[0] == frozen.frozen_exe_path);
+    assert(buildSidecarPreflightArgv(spec)[0] == "python3");
+    assert(buildSidecarPreflightArgv(spec)[1] == spec.script_path);
+    assert(buildSidecarPreflightArgv(spec)[2] == "--check-deps");
+
+    // sidecarPreflightJsonOk strict token check
+    assert(sidecarPreflightJsonOk("{\"ok\":true,\"missing\":[]}"));
+    assert(sidecarPreflightJsonOk("{\"ok\" : true}"));
+    assert(!sidecarPreflightJsonOk("{\"ok\":false,\"missing\":[\"av\"]}"));
+    assert(!sidecarPreflightJsonOk("{\"ok\":trueish}"));
+    assert(!sidecarPreflightJsonOk("{}"));
+
     std::cout << "sidecar launch policy tests OK\n";
     return 0;
 }

@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import os
 import sys
+import json
 import unittest
+import pathlib
+import subprocess
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -317,6 +320,38 @@ class PublisherHeartbeatTests(unittest.TestCase):
             self.assertEqual(ws.sent[-1], {"v": 1, "type": "ping", "payload": {}})
 
         asyncio.run(run())
+
+
+class DependencyPreflightTests(unittest.TestCase):
+    def test_preflight_helper_ok_and_missing_ffmpeg(self) -> None:
+        ok = sidecar.collect_dependency_status()
+        self.assertTrue(ok["ok"], ok)
+        self.assertEqual(ok["missing"], [])
+        bad = sidecar.collect_dependency_status(ffmpeg_bin="definitely-missing-ffmpeg-xyz-999")
+        self.assertFalse(bad["ok"])
+        self.assertIn("ffmpeg", bad["missing"])
+
+    def test_preflight_cli_json_and_zero_side_effects(self) -> None:
+        script = pathlib.Path(sidecar.__file__).resolve()
+        proc = subprocess.run(
+            [sys.executable, str(script), "--check-deps"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["missing"], [])
+    def test_broken_native_import_reported(self) -> None:
+        import unittest.mock as mock
+        real_import = __import__("importlib").import_module
+        def fake_import(name):
+            if name == "av":
+                raise OSError("DLL load failed")
+            return real_import(name)
+        with mock.patch("importlib.import_module", side_effect=fake_import):
+            st = sidecar.collect_dependency_status()
+        self.assertFalse(st["ok"])
+        self.assertIn("av", st["missing"])
 
 
 if __name__ == "__main__":

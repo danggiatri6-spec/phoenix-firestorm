@@ -28,6 +28,7 @@ public:
     SidecarHostState state() const { return state_; }
     bool isControlAttached() const { return control_attached_; }
     std::string statusSummary() const;
+    std::string lastErrorSummary() const { return last_error_summary_; }
 
     ~InRealmSidecarHost();
     InRealmSidecarHost(const InRealmSidecarHost&) = delete;
@@ -36,6 +37,7 @@ public:
 private:
     InRealmSidecarHost() = default;
     bool spawnChild(const policy::SidecarLaunchSpec& spec);
+    bool preflightDependencies(const policy::SidecarLaunchSpec& spec, std::string& detail);
     bool childExitedNonBlocking();
     void signalChildGraceful();
     void forceKillChild();
@@ -51,6 +53,7 @@ private:
     bool child_exited_{true};
     bool failure_logged_{false};
     policy::SidecarLaunchSpec spec_;
+    std::string last_error_summary_;
     long long child_pid_{0}; // pid_t on POSIX, DWORD pid on Windows
     uint64_t start_ms_{0};
     uint64_t stop_deadline_ms_{0};

@@ -88,6 +88,27 @@ def main() -> int:
     assert "/shutdown" in sig_body and "X-InRealm-Companion-Token" in sig_body
     assert "parseCompanionDiscovery" in sig_body
 
+
+    # 10. Preflight runs before real session spawn; frozen exe mode supported.
+    start_body = extract_body(host_cpp, "bool InRealmSidecarHost::start(")
+    assert "preflightDependencies(spec" in start_body
+    assert start_body.find("preflightDependencies(spec") < start_body.find("spawnChild(spec)")
+    pf_body = extract_body(host_cpp, "bool InRealmSidecarHost::preflightDependencies(")
+    assert "unsetenv(\"INREALM_OWNER_API_KEY\")" in pf_body
+    assert "sidecarPreflightJsonOk" in pf_body
+    assert "owner_key" not in extract_body(build_argv_src, "buildSidecarPreflightArgv")
+
+    # 11. Packaged sidecar lookup next to Viewer executable and chat locked to local channel 0.
+    assert "getExecutableDir()" in stream_body and "inrealm-stream-sidecar" in stream_body
+    chat_body = extract_body(
+        (ROOT / "hybridworld/companion/inrealm_companion_sl_adapter.cpp").read_text(),
+        "void InRealmCompanionSlAdapter::sendChat(")
+    assert 'c.channel != "0"' in chat_body
+
+    # 12. Installer manifest packages Sidecar runtime files.
+    vm = (ROOT / "indra/newview/viewer_manifest.py").read_text()
+    assert "_add_inrealm_sidecar(self" in vm and 'dst="sidecar"' in vm
+
     print("sidecar lifecycle source guards OK")
     return 0
 

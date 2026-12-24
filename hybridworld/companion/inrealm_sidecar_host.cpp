@@ -105,11 +105,26 @@ bool InRealmSidecarHost::start(const policy::SidecarLaunchSpec& spec, bool allow
     std::string reason;
     if (!policy::validateSidecarLaunchSpec(spec, &reason))
     {
-        LL_WARNS("InRealmSidecar") << "Invalid Sidecar launch spec: " << reason << LL_ENDL;
+        last_error_summary_ = std::string("Invalid Sidecar launch spec: ") + reason;
+        LL_WARNS("InRealmSidecar") << last_error_summary_ << LL_ENDL;
         return false;
     }
     stopLoopbackControl();
     spec_ = spec;
+    last_error_summary_.clear();
+
+    // Preflight dependencies BEFORE spawning the streaming session so missing
+    // `av`/`aiortc` native modules or `ffmpeg` fail immediately with a fix hint.
+    std::string preflight_detail;
+    if (!preflightDependencies(spec, preflight_detail))
+    {
+        last_error_summary_ = preflight_detail;
+        state_ = SidecarHostState::Stopped;
+        child_exited_ = true;
+        cleanupChildResources();
+        LL_WARNS("InRealmSidecar") << preflight_detail << LL_ENDL;
+        return false;
+    }
     allow_control_ = allow_control;
     control_attached_ = false;
     child_exited_ = false;
@@ -118,6 +133,7 @@ bool InRealmSidecarHost::start(const policy::SidecarLaunchSpec& spec, bool allow
 
     if (!spawnChild(spec))
     {
+        last_error_summary_ = "Failed to spawn Sidecar process (executable or python not launchable).";
         child_exited_ = true;
         state_ = SidecarHostState::Failed;
         LL_WARNS("InRealmSidecar") << "Failed to spawn Sidecar child process" << LL_ENDL;
@@ -441,6 +457,165 @@ void InRealmSidecarHost::removeTempFiles()
     if (!spec_.discovery_file.empty()) std::filesystem::remove(spec_.discovery_file, ec);
     ec.clear();
     if (!spec_.ready_file.empty()) std::filesystem::remove(spec_.ready_file, ec);
+    ec.clear();
+    if (!spec_.log_file.empty()) std::filesystem::remove(spec_.log_file + ".deps.json", ec);
+}
+
+bool InRealmSidecarHost::preflightDependencies(const policy::SidecarLaunchSpec& spec, std::string& detail)
+{
+    detail.clear();
+    const policy::SidecarLaunchSpec pre_spec = spec;
+    const auto args = policy::buildSidecarPreflightArgv(pre_spec);
+    std::vector<char*> raw_argv;
+    raw_argv.reserve(args.size() + 1);
+    for (const std::string& a : args) raw_argv.push_back(const_cast<char*>(a.c_str()));
+    raw_argv.push_back(nullptr);
+
+    const std::string out_path = spec.log_file + ".deps.json";
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(out_path).parent_path(), ec);
+    }
+
+    bool timed_out = false;
+    int exit_code = -1;
+
+#ifdef _WIN32
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = nullptr;
+    sa.bInheritHandle = TRUE;
+    HANDLE hOut = CreateFileA(out_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hOut == INVALID_HANDLE_VALUE)
+    {
+        detail = "Cannot create preflight output file.";
+        return false;
+    }
+    STARTUPINFOA si;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = hOut;
+    si.hStdError = hOut;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&pi, sizeof(pi));
+    std::wstring cmdline = widenUtf8(policy::buildWindowsCommandLine(args));
+    std::vector<wchar_t> cmd_buf(cmdline.begin(), cmdline.end());
+    cmd_buf.push_back(L'\0');
+    // Do NOT pass owner_key env to preflight child; it never touches the network.
+    const BOOL ok = CreateProcessW(nullptr, cmd_buf.data(), nullptr, nullptr, TRUE,
+        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    CloseHandle(hOut);
+    if (!ok)
+    {
+        detail = std::string("Sidecar executable/Python not found: ") + (spec.frozen_exe_path.empty() ? spec.python_path : spec.frozen_exe_path);
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    const DWORD wait_rc = WaitForSingleObject(pi.hProcess, 8000);
+    if (wait_rc == WAIT_OBJECT_0)
+    {
+        DWORD code = 1;
+        GetExitCodeProcess(pi.hProcess, &code);
+        exit_code = static_cast<int>(code);
+    }
+    else
+    {
+        timed_out = true;
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 1000);
+    }
+    CloseHandle(pi.hProcess);
+#else
+    const pid_t pid = fork();
+    if (pid < 0)
+    {
+        detail = "Failed to fork Sidecar preflight process.";
+        return false;
+    }
+    if (pid == 0)
+    {
+        (void)setsid();
+        int fd = open(out_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fd >= 0)
+        {
+            (void)dup2(fd, STDOUT_FILENO);
+            (void)dup2(fd, STDERR_FILENO);
+            if (fd > STDERR_FILENO) close(fd);
+        }
+        const int null_fd = open("/dev/null", O_RDONLY);
+        if (null_fd >= 0)
+        {
+            (void)dup2(null_fd, STDIN_FILENO);
+            if (null_fd > STDERR_FILENO) close(null_fd);
+        }
+        unsetenv("INREALM_OWNER_API_KEY");
+        execvp(raw_argv[0], raw_argv.data());
+        _exit(127);
+    }
+    const uint64_t deadline = nowMs() + 8000;
+    bool reaped = false;
+    int status = 0;
+    while (nowMs() < deadline)
+    {
+        const pid_t r = waitpid(pid, &status, WNOHANG);
+        if (r == pid) { reaped = true; break; }
+        if (r < 0) { break; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    if (!reaped)
+    {
+        timed_out = true;
+        (void)kill(-pid, SIGKILL);
+        (void)kill(pid, SIGKILL);
+        (void)waitpid(pid, &status, 0);
+    }
+    if (reaped && WIFEXITED(status)) exit_code = WEXITSTATUS(status);
+#endif
+
+    const std::string out_text = readFileBounded(out_path, 65536);
+    {
+        std::error_code ec;
+        std::filesystem::remove(out_path, ec);
+    }
+    if (!timed_out && exit_code == 0 && policy::sidecarPreflightJsonOk(out_text))
+    {
+        return true;
+    }
+
+    std::string missing_hint;
+    const std::size_t mpos = out_text.find("\"missing\":[");
+    if (mpos != std::string::npos)
+    {
+        const std::size_t close_pos = out_text.find(']', mpos + 10);
+        if (close_pos != std::string::npos)
+        {
+            std::string raw = out_text.substr(mpos + 10, close_pos - (mpos + 10));
+            std::string clean;
+            for (const char ch : raw)
+            {
+                if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == ',' || ch == ' ' || ch == '-') clean.push_back(ch);
+            }
+            if (!clean.empty()) missing_hint = " missing=[" + clean.substr(0, 120) + "]";
+        }
+    }
+
+    if (!spec.frozen_exe_path.empty())
+    {
+        detail = timed_out ? "Bundled Sidecar --check-deps timed out."
+            : ("Bundled Sidecar dependency preflight failed (ffmpeg or runtime component missing)." + missing_hint);
+    }
+    else
+    {
+        const std::string req_file = (std::filesystem::path(spec.script_path).parent_path() / "requirements.txt").string();
+        std::string base = timed_out ? "Python dependency preflight timed out. "
+            : ("Python/ffmpeg dependency check failed. Install with: \"" + spec.python_path + "\" -m pip install -r \"" + req_file + "\" ");
+        base += missing_hint;
+        detail = base.substr(0, 480);
+    }
+    return false;
 }
 
 void InRealmSidecarHost::stopLoopbackControl()
@@ -492,6 +667,6 @@ std::string InRealmSidecarHost::statusSummary() const
         case SidecarHostState::Failed: name = "failed"; break;
         default: break;
     }
-    return std::string("state=") + name + ", control=" + (control_attached_ ? "attached" : "off");
+    return std::string("state=") + name + ", control=" + (control_attached_ ? "attached" : "off") + (last_error_summary_.empty() ? "" : (", error=" + last_error_summary_));
 }
 } // namespace hybridworld::companion

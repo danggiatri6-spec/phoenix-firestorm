@@ -6,3 +6,4 @@ trap 'rm -rf "$BUILD_DIR"' EXIT
 g++ -std=c++17 -Wall -Wextra -Werror -O2 "$DIR/test_launch_policy.cpp" -o "$BUILD_DIR/test_launch_policy"
 "$BUILD_DIR/test_launch_policy"
 python3 "$DIR/test_source_guards.py"
+python3 "$DIR/test_manifest_packaging.py"
