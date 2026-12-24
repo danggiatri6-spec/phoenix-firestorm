@@ -395,6 +395,10 @@ void LLToolMgr::enterBuildMode(bool verify_canedit /*=false*/)
     if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
         return;
     if (!gFloaterTools)
+    {
+        LLFloaterReg::getInstance("build");
+    }
+    if (!gFloaterTools)
         return;
     if (!gFloaterTools->isShown())
         gFloaterTools->openFloater();
