@@ -13,17 +13,23 @@ This document tracks the Viewer-side foundation separately from a working remote
 - Exit/restart recovery clears the persisted marker only after successful restore.
 - Incoming control messages are capped at 16 KiB; chat text is capped at 1 KiB; object IDs and command strings are bounded; camera deltas are bounded; unknown commands are rejected.
 - Regression test source now covers null transport defaults, malformed/oversized messages, invalid movement/camera/chat commands, and Clean Feed persistence/rollback/recovery behavior.
+- **Phase 1-2 stream path (reference implementation, Linux/X11 verified only):**
+  - External Sidecar `hybridworld/companion/sidecar/inrealm_stream_sidecar.py`: ffmpeg capture (`x11`/`gdigrab`/`lavfi`) -> aiortc VP8 -> WebRTC, publisher signaling client, session creation and one-shot watch ticket issuing. See its `README.md`.
+  - Gateway contract `docs/contracts/mobile-web-stream-gateway-v1.md` (implemented in `inrealm2back`; phone player in `inrealm2front/web/watch/`).
+  - `set_quality` re-negotiation of the capture preset from the watch page.
+  - `inrealm_companion_bridge.cpp` `pushPickResult` now passes `boost::json::string_view` so it compiles with Boost.JSON 1.75-1.83 headers.
+  - Standalone Linux harness `tests/companion_standalone/run.sh` compiles and runs `tests/test_companion_interface.cpp` with an SL-adapter stub; it passed with g++ 11 / C++17 and Boost.JSON 1.83 headers (system Boost 1.74 lacks Boost.JSON).
 
 ## Not yet production-ready
 
-- No WebRTC transport, signaling service, external capture Sidecar, mobile browser UI, QR/session activation flow, or public stream URL is implemented.
+- No WebRTC transport inside the Viewer (by design), no Companion activation floater/action, no touch-control commands (Companion Bridge is not yet carried over the stream), no audio, no QR code, no public TURN deployment. The Sidecar currently uses **software VP8 only**; hardware encoding (NVENC/QSV/AMF/Media Foundation) is not implemented.
 - No Companion activation floater/action is wired to switch control mode and start a transport.
 - Clean Feed has a transactional controller and expanded snapshot schema, but no concrete Firestorm host adapter persists/restores native window geometry, fullscreen state, UI visibility, floater visibility, render quality, or frame-rate settings.
 - Quality presets have no native render/window implementation.
 - Pick results advertise Touch/Sit/Pay as candidate actions, but action execution remains fail-closed pending verified native selection, permission, and payment confirmation plumbing.
 - Chat send is not connected to native chat/IM flows; channel and recipient validation plus normal SL restrictions must be preserved.
 - World-state, chat, radar, and pick-result publication still need real transport and event-source integration.
-- The standalone C++ regression test source is not yet registered in the repository's build/test pipeline.
+- The standalone C++ regression test is only built by `tests/companion_standalone/run.sh` (ad-hoc Linux harness); it is not yet registered in the repository's CMake/MSVC test pipeline.
 - Boost.JSON availability, compile/link requirements, and Firestorm target registration still need verification against the actual Windows/MSVC build.
 
 ## Safety invariants
@@ -43,4 +49,4 @@ This document tracks the Viewer-side foundation separately from a working remote
 - Run login, teleport, movement, camera, InRealm toggle, and desktop-control recovery smoke tests.
 - Verify idle/default mode adds no listener, polling, capture, or measurable render-loop work.
 - Verify Clean Feed transaction rollback and restart recovery using a concrete Viewer host adapter.
-- Verify the WebRTC Sidecar and mobile browser end-to-end on desktop and mobile networks.
+- Verify the WebRTC Sidecar and mobile browser end-to-end on desktop and mobile networks (on Linux/X11 with a 640x360@12 software VP8 stream, headless Chrome /watch decoded live video and processed revoke; real Windows Firestorm window capture, real phone, TURN relay remain unverified).
