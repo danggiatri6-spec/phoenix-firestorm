@@ -40,6 +40,7 @@
 #include "lloutfitslist.h"
 #include "llpanelappearancetab.h"
 #include "llpanelwearing.h"
+#include "llpanelavatarcatalog.h"
 #include "llsidepanelappearance.h"
 #include "lltabcontainer.h"
 #include "llviewercontrol.h"
@@ -48,6 +49,7 @@
 static const std::string OUTFITS_TAB_NAME = "outfitslist_tab";
 static const std::string OUTFIT_GALLERY_TAB_NAME = "outfit_gallery_tab";
 static const std::string COF_TAB_NAME = "cof_tab";
+static const std::string CATALOG_TAB_NAME = "avatar_catalog_tab";
 
 static const std::string SAVE_AS_BTN("save_as_btn");
 static const std::string SAVE_BTN("save_btn");
@@ -57,6 +59,7 @@ static LLPanelInjector<LLPanelOutfitsInventory> t_inventory("panel_outfits_inven
 LLPanelOutfitsInventory::LLPanelOutfitsInventory()
     : mMyOutfitsPanel(nullptr)
     , mCurrentOutfitPanel(nullptr)
+    , mCatalogPanel(nullptr)
     , mActivePanel(nullptr)
     , mAppearanceTabs(nullptr)
     , mInitialized(false)
@@ -342,6 +345,12 @@ void LLPanelOutfitsInventory::setMenuButtons(LLMenuButton* gear_menu, LLMenuButt
 
 void LLPanelOutfitsInventory::updateListCommands()
 {
+    if (isCatalogPanelActive())
+    {
+        mListCommands->setVisible(false);
+        return;
+    }
+    mListCommands->setVisible(true);
     bool trash_enabled = isActionEnabled("delete");
     bool wear_enabled =  isActionEnabled("wear");
     bool wear_visible = !isCOFPanelActive();
@@ -396,6 +405,8 @@ void LLPanelOutfitsInventory::initTabPanels()
 
     mOutfitGalleryPanel = findChild<LLOutfitGallery>(OUTFIT_GALLERY_TAB_NAME);
     mOutfitGalleryPanel->setSelectionChangeCallback(boost::bind(&LLPanelOutfitsInventory::updateVerbs, this));
+
+    mCatalogPanel = findChild<LLPanelAvatarCatalog>(CATALOG_TAB_NAME);
 
     mAppearanceTabs = getChild<LLTabContainer>("appearance_tabs");
     mAppearanceTabs->setCommitCallback(boost::bind(&LLPanelOutfitsInventory::onTabChange, this));
@@ -457,6 +468,13 @@ bool LLPanelOutfitsInventory::isOutfitsGalleryPanelActive() const
     if (!mActivePanel) return false;
 
     return mActivePanel->getName() == OUTFIT_GALLERY_TAB_NAME;
+}
+
+bool LLPanelOutfitsInventory::isCatalogPanelActive() const
+{
+    if (!mActivePanel) return false;
+
+    return mActivePanel->getName() == CATALOG_TAB_NAME;
 }
 
 void LLPanelOutfitsInventory::setWearablesLoading(bool val)
