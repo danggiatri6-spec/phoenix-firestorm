@@ -3992,6 +3992,14 @@ class LLInRealmToggleCreatorMode : public view_listener_t
             // through Firestorm's normal Build-mode lifecycle.
             LLToolMgr::getInstance()->leaveBuildMode();
 
+            // Return to the normal selection tool even if Build's floater was
+            // already hidden when the mode switch occurred.
+            if (gBasicToolset)
+            {
+                LLToolMgr::getInstance()->setCurrentToolset(gBasicToolset);
+                gBasicToolset->selectTool(LLToolPie::getInstance());
+            }
+
             // Close every Creator-only floater that may have been opened before
             // switching modes. Handler guards remain the second line of defense;
             // this prevents stale authoring UI from remaining interactive/visible.
