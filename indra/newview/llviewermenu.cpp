@@ -3971,9 +3971,9 @@ class LLInRealmToggleCreatorMode : public view_listener_t
     {
         const bool creator_mode = !gSavedSettings.getBOOL("InRealmCreatorMode");
         gSavedSettings.setBOOL("InRealmCreatorMode", creator_mode);
-        if (!creator_mode && gFloaterTools)
+        if (!creator_mode)
         {
-            gFloaterTools->closeFloater();
+            LLToolMgr::getInstance()->leaveBuildMode();
         }
         return true;
     }
