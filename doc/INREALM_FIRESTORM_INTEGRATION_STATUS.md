@@ -181,6 +181,15 @@ The next safe step is to compile this branch in a Firestorm build environment, r
 - Backend companion endpoints live in `inrealm2back` commit `dbbfaa8` (`POST .../publish`, `POST .../unpublish`, `POST .../assets/{path}`).
 - Verification: `tests/scene_publish_guard/run.sh` (g++ C++17 `-Wall -Wextra -Werror` policy binary + 3 static source tests), 8 existing Creator/Player guard tests, and a live uvicorn HTTP wire test sending exact C++ `BufferArray` multipart bytes (create 201 -> asset POST 201 -> revision 201 -> publish 200 `published`). Full Viewer MSVC build and in-Viewer chat command test remain **not run**.
 
+### Server build-permission -> Creator/Player mode gate (2026-12-24, standalone C++ + static verified; MSVC not compiled)
+
+- `llinrealmauthoringpolicy.h` adds pure `ServerBuildPermission {Unknown, Allowed, Denied}` plus `canEnterAuthoringMode()` / `shouldForceExitAuthoring()`.
+- New `indra/newview/llinrealmcreatorgate.h` + implementation in `llviewermenu.cpp` (`namespace inrealm_gate`): owns the active server answer, `toggleCreatorMode()` refuses entering Creator mode when Denied (shows tip), `applyServerPermission()` force-switches to Player mode (clears `InRealmCreatorMode`, `leaveBuildMode()`, restores `LLToolPie`, hides Creator floaters) with a one-time tip on transition into Denied. `LLInRealmToggleCreatorMode` now delegates to `inrealm_gate::toggleCreatorMode()`.
+- `InRealmSlHostBridge::fetchParcelBuildPermissionAsync` calls `GET /api/v1/inrealm/parcels/{uuid}/build-permission` with the same signed SL identity headers when a parcel becomes active (and again once the avatar name resolves). Parcel-change, offline (`InRealmCloudApiBase` empty), null parcel and shutdown all reset the gate to Unknown/inactive, so standalone Firestorm / ordinary SL parcels keep native building unaffected.
+- Only `managed: true` answers gate the Viewer: parcels not provisioned for InRealm (no ACL row) do not force Player mode. A `managed: true, canBuild: false` answer forces Player; `canBuild: true` allows the local toggle. Network failure fails open for the UI toggle while the server still rejects unauthorized writes.
+- Backend companion change in `inrealm2back`: `GET /parcels/{uuid}/build-permission` now also returns `managed` (access row exists), covering disabled ACL (managed true, canBuild false) and unprovisioned parcels (managed false).
+- Verification: `tests/creator_player_guard/run.sh` (g++ C++17 `-Wall -Wextra -Werror` policy test incl. gate truth table + 9 static tests) and `tests/scene_publish_guard/run.sh` pass; backend `tests/test_inrealm_parcel_access.py` etc. 14 pytest passed. MSVC build and live Viewer parcel-crossing behavior remain **not run**.
+
 ### Mobile Web stream audit (still not implemented end-to-end)
 
 Inspection of the current companion scaffold found:

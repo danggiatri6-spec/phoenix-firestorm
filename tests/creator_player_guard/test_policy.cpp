@@ -57,5 +57,20 @@ int main()
 
     // Creator mode allows every authoring action in the policy.
     check(canPerformAuthoring(true, true), "creator allowed lsl/material");
+
+    // Server build-permission gate (offline / no cloud parcel => local toggle governs).
+    using P = ServerBuildPermission;
+    check(canEnterAuthoringMode(false, P::Unknown), "offline: local toggle allowed");
+    check(canEnterAuthoringMode(false, P::Denied), "no active gate: stale Denied ignored");
+    check(canEnterAuthoringMode(false, P::Allowed), "offline allowed");
+    check(canEnterAuthoringMode(true, P::Unknown), "pending server answer: toggle allowed until denied");
+    check(canEnterAuthoringMode(true, P::Allowed), "server allowed: toggle allowed");
+    check(!canEnterAuthoringMode(true, P::Denied), "server denied: cannot enter Creator mode");
+
+    check(!shouldForceExitAuthoring(false, true, P::Denied), "player already off: nothing to force");
+    check(!shouldForceExitAuthoring(true, false, P::Denied), "gate inactive: never force exit");
+    check(!shouldForceExitAuthoring(true, true, P::Allowed), "allowed keeps Creator mode");
+    check(!shouldForceExitAuthoring(true, true, P::Unknown), "unknown does not force exit mid-transition");
+    check(shouldForceExitAuthoring(true, true, P::Denied), "creator on denied parcel: force exit");
     return 0;
 }

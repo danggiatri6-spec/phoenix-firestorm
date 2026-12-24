@@ -32,6 +32,8 @@
 #endif
 
 #include "llviewermenu.h"
+#include "llinrealmauthoringpolicy.h"
+#include "llinrealmcreatorgate.h"
 
 // linden library includes
 #include "llavatarnamecache.h"  // IDEVO (I Are Not Men!)
@@ -3980,47 +3982,120 @@ void handle_toggle_flycam()
     LLViewerJoystick::getInstance()->toggleFlycam();
 }
 
+namespace inrealm_gate
+{
+    namespace
+    {
+        inrealm_authoring::ServerBuildPermission g_server_permission =
+            inrealm_authoring::ServerBuildPermission::Unknown;
+        bool g_server_gate_active = false;
+    }
+
+    inrealm_authoring::ServerBuildPermission serverPermission()
+    {
+        return g_server_permission;
+    }
+
+    bool serverGateActive()
+    {
+        return g_server_gate_active;
+    }
+
+    void forcePlayerMode()
+    {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+        {
+            return;
+        }
+        gSavedSettings.setBOOL("InRealmCreatorMode", false);
+
+        // Leave the active toolset first so camera/tool state is restored
+        // through Firestorm's normal Build-mode lifecycle.
+        LLToolMgr::getInstance()->leaveBuildMode();
+
+        // Return to the normal selection tool even if Build's floater was
+        // already hidden when the mode switch occurred.
+        if (gBasicToolset)
+        {
+            LLToolMgr::getInstance()->setCurrentToolset(gBasicToolset);
+            gBasicToolset->selectTool(LLToolPie::getInstance());
+        }
+
+        // Close every Creator-only floater that may have been opened before
+        // switching modes. Handler guards remain the second line of defense;
+        // this prevents stale authoring UI from remaining interactive/visible.
+        static const char* creator_floaters[] =
+        {
+            "build",
+            "build_options",
+            "bulk_upload",
+            "gltf_asset_editor",
+            "material_editor",
+            "live_material_editor",
+            "script_colors",
+            "upload_model",
+            "upload_script"
+        };
+
+        for (const char* floater_name : creator_floaters)
+        {
+            LLFloaterReg::hideInstance(floater_name);
+        }
+    }
+
+    void applyServerPermission(inrealm_authoring::ServerBuildPermission permission, bool server_gate_active)
+    {
+        const bool was_blocked = inrealm_authoring::shouldForceExitAuthoring(
+            gSavedSettings.getBOOL("InRealmCreatorMode"), g_server_gate_active, g_server_permission);
+        g_server_permission = permission;
+        g_server_gate_active = server_gate_active;
+
+        if (inrealm_authoring::shouldForceExitAuthoring(
+                gSavedSettings.getBOOL("InRealmCreatorMode"), g_server_gate_active, g_server_permission))
+        {
+            forcePlayerMode();
+            // Only notify on the transition into Denied, not on repeated polls.
+            if (!was_blocked)
+            {
+                LLSD args;
+                args["MESSAGE"] = "InRealm: this parcel does not grant you build permission. Switched to Player mode.";
+                LLNotificationsUtil::add("SystemMessageTip", args);
+            }
+        }
+    }
+
+    void toggleCreatorMode()
+    {
+        const bool want_creator = !gSavedSettings.getBOOL("InRealmCreatorMode");
+        if (want_creator && !inrealm_authoring::canEnterAuthoringMode(g_server_gate_active, g_server_permission))
+        {
+            LLSD args;
+            args["MESSAGE"] = "InRealm: Player mode on this parcel - building is not permitted for your avatar.";
+            LLNotificationsUtil::add("SystemMessageTip", args);
+            return;
+        }
+        if (want_creator)
+        {
+            gSavedSettings.setBOOL("InRealmCreatorMode", true);
+        }
+        else
+        {
+            forcePlayerMode();
+        }
+    }
+
+    void reset()
+    {
+        g_server_permission = inrealm_authoring::ServerBuildPermission::Unknown;
+        g_server_gate_active = false;
+    }
+}
+
 class LLInRealmToggleCreatorMode : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
-        const bool creator_mode = !gSavedSettings.getBOOL("InRealmCreatorMode");
-        gSavedSettings.setBOOL("InRealmCreatorMode", creator_mode);
-        if (!creator_mode)
-        {
-            // Leave the active toolset first so camera/tool state is restored
-            // through Firestorm's normal Build-mode lifecycle.
-            LLToolMgr::getInstance()->leaveBuildMode();
-
-            // Return to the normal selection tool even if Build's floater was
-            // already hidden when the mode switch occurred.
-            if (gBasicToolset)
-            {
-                LLToolMgr::getInstance()->setCurrentToolset(gBasicToolset);
-                gBasicToolset->selectTool(LLToolPie::getInstance());
-            }
-
-            // Close every Creator-only floater that may have been opened before
-            // switching modes. Handler guards remain the second line of defense;
-            // this prevents stale authoring UI from remaining interactive/visible.
-            static const char* creator_floaters[] =
-            {
-                "build",
-                "build_options",
-                "bulk_upload",
-                "gltf_asset_editor",
-                "material_editor",
-                "live_material_editor",
-                "script_colors",
-                "upload_model",
-                "upload_script"
-            };
-
-            for (const char* floater_name : creator_floaters)
-            {
-                LLFloaterReg::hideInstance(floater_name);
-            }
-        }
+        inrealm_gate::toggleCreatorMode();
         return true;
     }
 };

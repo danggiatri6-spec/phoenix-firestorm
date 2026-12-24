@@ -130,9 +130,49 @@ class SourceGuardTests(unittest.TestCase):
 
     def test_creator_to_player_teardown_retained(self) -> None:
         vm = read("llviewermenu.cpp")
+        teardown = func_body(vm, "void forcePlayerMode()\n    {")
+        self.assertIn('gSavedSettings.setBOOL("InRealmCreatorMode", false);', teardown)
+        self.assertIn("leaveBuildMode();", teardown)
+        self.assertIn("LLToolPie::getInstance()", teardown)
+        self.assertIn('LLFloaterReg::hideInstance(floater_name);', teardown)
         toggle = class_body(vm, "LLInRealmToggleCreatorMode")
-        self.assertIn("leaveBuildMode();", toggle)
-        self.assertIn('LLFloaterReg::hideInstance(floater_name);', toggle)
+        self.assertIn("inrealm_gate::toggleCreatorMode()", toggle)
+
+    def test_server_build_permission_gate_wired(self) -> None:
+        vm = read("llviewermenu.cpp")
+        self.assertIn('#include "llinrealmcreatorgate.h"', vm)
+        gate_toggle = func_body(vm, "void toggleCreatorMode()\n    {")
+        self.assertIn("canEnterAuthoringMode(g_server_gate_active, g_server_permission)", gate_toggle)
+        gate_apply = func_body(vm, "void applyServerPermission(")
+        self.assertIn("shouldForceExitAuthoring(", gate_apply)
+        self.assertIn("forcePlayerMode();", gate_apply)
+        for name in ("applyServerPermission", "reset", "serverPermission", "serverGateActive"):
+            self.assertIn(f"void {name}(" if name in ("applyServerPermission", "reset") else name, vm)
+
+        bridge = (ROOT / "hybridworld" / "inrealm_mode" / "inrealm_sl_host_bridge.cpp").read_text(encoding="utf-8")
+        self.assertIn('#include "llinrealmcreatorgate.h"', bridge)
+        fetch = func_body(bridge, "void InRealmSlHostBridge::fetchParcelBuildPermissionAsync(")
+        self.assertIn('"/api/v1/inrealm/parcels/" + parcel_uuid + "/build-permission"', fetch)
+        self.assertIn("getRawAndSuspend(", fetch)
+        self.assertIn("active_parcel_uuid_ != parcel_uuid", fetch)
+        self.assertIn("isLifecycleCurrent(lifecycle_generation)", fetch)
+        self.assertIn("inrealm_gate::applyServerPermission(", fetch)
+        self.assertIn("ServerBuildPermission::Denied", fetch)
+        self.assertIn("ServerBuildPermission::Allowed", fetch)
+        self.assertIn('json_get_bool(object, "managed", false)', fetch)
+        self.assertIn("managed);", fetch)
+        self.assertIn("inrealm_gate::reset();", fetch)  # offline path
+        change = func_body(bridge, "void InRealmSlHostBridge::onAgentParcelChanged()")
+        self.assertIn("fetchParcelBuildPermissionAsync(parcel_uuid)", change)
+        self.assertIn("ServerBuildPermission::Unknown, false", change)
+        self.assertIn("inrealm_gate::reset();", change)
+        init_body = func_body(bridge, "void InRealmSlHostBridge::initialize(")
+        self.assertIn("fetchParcelBuildPermissionAsync(active_parcel_uuid_)", init_body)
+        shutdown_body = func_body(bridge, "void InRealmSlHostBridge::shutdown()")
+        self.assertIn("inrealm_gate::reset();", shutdown_body)
+        header = (ROOT / "indra" / "newview" / "llinrealmcreatorgate.h").read_text(encoding="utf-8")
+        self.assertIn("void applyServerPermission(", header)
+        self.assertIn("void toggleCreatorMode();", header)
 
 
 if __name__ == "__main__":

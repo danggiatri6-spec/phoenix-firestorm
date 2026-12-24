@@ -99,6 +99,7 @@ private:
     std::vector<std::pair<std::string, std::string>> buildSlIdentityHeaders() const;
     void fetchInventoryAsync();
     void fetchParcelInstancesAsync(const std::string& parcel_uuid);
+    void fetchParcelBuildPermissionAsync(const std::string& parcel_uuid);
     void copyParcelInstanceAsync(const std::string& source_instance_id, const std::string& local_item_id, const std::array<float, 3>& offset);
     void updateParcelInstanceAsync(const SceneBuilderItem& item);
     void deleteParcelInstanceAsync(const std::string& local_item_id, const std::string& cloud_instance_id);

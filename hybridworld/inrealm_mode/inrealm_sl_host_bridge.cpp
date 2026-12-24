@@ -36,6 +36,7 @@
 #include <openssl/rand.h>
 
 #include "inrealm_scene_pack_policy.h"
+#include "llinrealmcreatorgate.h"
 
 namespace hybridworld::inrealm {
 
@@ -618,6 +619,77 @@ void InRealmSlHostBridge::fetchInventoryAsync()
     });
 }
 
+void InRealmSlHostBridge::fetchParcelBuildPermissionAsync(const std::string& parcel_uuid)
+{
+    if (parcel_uuid.empty())
+    {
+        return;
+    }
+    // Offline / not configured: no server gate, local Creator toggle keeps working.
+    if (cloud_api_base_.empty())
+    {
+        inrealm_gate::reset();
+        return;
+    }
+    const auto identity_headers = buildSlIdentityHeaders();
+    if (identity_headers.empty())
+    {
+        // Avatar name or identity signature not ready yet: the avatar-name callback
+        // re-runs this fetch once identity is available.
+        return;
+    }
+    std::string api_base = cloud_api_base_;
+    while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
+    const uint64_t lifecycle_generation = lifecycle_generation_;
+    LLCoros::instance().launch("InRealmParcelBuildPermissionCoro", [this, api_base, parcel_uuid, identity_headers, lifecycle_generation]() {
+        auto options = std::make_shared<LLCore::HttpOptions>();
+        options->setFollowRedirects(false);
+        auto headers = std::make_shared<LLCore::HttpHeaders>();
+        for (const auto& entry : identity_headers) headers->append(entry.first, entry.second);
+        headers->append("Accept", "application/json");
+        auto adapter = std::make_shared<LLCoreHttpUtil::HttpCoroutineAdapter>(
+            "InRealmParcelBuildPermission", LLCore::HttpRequest::DEFAULT_POLICY_ID);
+        auto request = std::make_shared<LLCore::HttpRequest>();
+        const std::string url = api_base + "/api/v1/inrealm/parcels/" + parcel_uuid + "/build-permission";
+        LLSD result = adapter->getRawAndSuspend(request, url, options, headers);
+        if (!isLifecycleCurrent(lifecycle_generation) || active_parcel_uuid_ != parcel_uuid) return;
+        LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
+        LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
+        if (!status)
+        {
+            // Fail open for the local UI toggle (the server still rejects writes);
+            // keep whatever permission state we had rather than guessing.
+            LL_WARNS("InRealm") << "Parcel build-permission fetch failed: " << status.toString() << LL_ENDL;
+            return;
+        }
+        const LLSD::Binary& raw = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS_RAW].asBinary();
+        const std::string json(reinterpret_cast<const char*>(raw.data()), raw.size());
+        try
+        {
+            const auto parsed = boost::json::parse(json);
+            if (!parsed.is_object()) return;
+            const auto& object = parsed.as_object();
+            const std::string returned_parcel = json_get_string(object, "parcelUuid");
+            if (!returned_parcel.empty() && LLStringUtil::compareInsensitive(returned_parcel, parcel_uuid) != 0) return;
+            const auto* can_build = object.if_contains("canBuild");
+            if (!can_build || !can_build->is_bool()) return;
+            if (active_parcel_uuid_ != parcel_uuid) return;
+            // Only parcels provisioned for InRealm (managed) are gated. Ordinary
+            // SL parcels and offline use keep Firestorm's native build entitlement.
+            const bool managed = json_get_bool(object, "managed", false);
+            inrealm_gate::applyServerPermission(
+                can_build->as_bool()
+                    ? inrealm_authoring::ServerBuildPermission::Allowed
+                    : inrealm_authoring::ServerBuildPermission::Denied,
+                managed);
+        }
+        catch (const std::exception& e)
+        {
+            LL_WARNS("InRealm") << "Invalid parcel build-permission JSON: " << e.what() << LL_ENDL;
+        }
+    });
+}
+
 void InRealmSlHostBridge::fetchParcelInstancesAsync(const std::string& parcel_uuid)
 {
     if (cloud_api_base_.empty() || self_avatar_id_.isNull() || sl_username_.empty() || parcel_uuid.empty())
@@ -767,7 +839,11 @@ void InRealmSlHostBridge::initialize(
         LLStringUtil::toLower(sl_username_);
         LL_INFOS("InRealm") << "Resolved SL username for cloud bridge: " << sl_username_ << LL_ENDL;
         fetchInventoryAsync();
-        if (!active_parcel_uuid_.empty()) fetchParcelInstancesAsync(active_parcel_uuid_);
+        if (!active_parcel_uuid_.empty())
+        {
+            fetchParcelInstancesAsync(active_parcel_uuid_);
+            fetchParcelBuildPermissionAsync(active_parcel_uuid_);
+        }
     });
 
     ParcelIsolationConfig cfg = controller_.parcelFilter().config();
@@ -806,6 +882,7 @@ void InRealmSlHostBridge::shutdown()
     initialized_ = false;
     active_parcel_uuid_.clear();
     sl_username_.clear();
+    inrealm_gate::reset();
     water_override_active_ = false;
     for (const auto& kv : saved_region_water_heights_)
     {
@@ -837,6 +914,8 @@ void InRealmSlHostBridge::onAgentParcelChanged()
     if (!region || !parcel)
     {
         active_parcel_uuid_.clear();
+        // Left any InRealm parcel: the server build-permission gate no longer applies.
+        inrealm_gate::reset();
         controller_.onParcelChanged("", -1, false, "");
         return;
     }
@@ -852,6 +931,7 @@ void InRealmSlHostBridge::onAgentParcelChanged()
 
     if (cloud_api_base_.empty())
     {
+        inrealm_gate::reset();
         controller_.onParcelChanged(parcel_uuid, parcel_local_id, false, "");
         LL_INFOS("InRealm") << "Skipping InRealm scene fetch on parcel " << parcel_local_id
                             << " (" << region_name << "): InRealmCloudApiBase is empty."
@@ -863,7 +943,10 @@ void InRealmSlHostBridge::onAgentParcelChanged()
     // so crossing parcel boundaries inside the same region never flickers or drops water.
 
     const std::string region_corner = corner_ss.str();
+    // Reset the previous parcel's answer immediately; the fresh response decides.
+    inrealm_gate::applyServerPermission(inrealm_authoring::ServerBuildPermission::Unknown, false);
     fetchParcelInstancesAsync(parcel_uuid);
+    fetchParcelBuildPermissionAsync(parcel_uuid);
     const uint64_t lifecycle_generation = lifecycle_generation_;
     LLCoros::instance().launch(
         "InRealmRegionScenesCoro",
