@@ -1,0 +1,114 @@
+# InRealm Stream Sidecar (Mobile Web Stream, phase 1: video only)
+
+Reference implementation of the PC-side peer required by
+[`docs/contracts/mobile-web-stream-v1.md`](../../../../docs/contracts/mobile-web-stream-v1.md)
+and [`mobile-web-stream-gateway-v1.md`](../../../../docs/contracts/mobile-web-stream-gateway-v1.md).
+
+The Firestorm Viewer stays free of WebRTC, FFmpeg, codec libraries and
+`glReadPixels`; this **external process** does capture, encoding and WebRTC on
+the PC next to the Viewer and connects out to the Streaming Gateway. It never
+listens on a port.
+
+```
+Firestorm Viewer window / desktop
+        |  ffmpeg x11grab | gdigrab | lavfi (self-test)   raw yuv420p frames
+        v
+ScreenCaptureTrack  --VP8 (aiortc / libvpx)-->  RTCPeerConnection  --SRTP-->
+        |                                              |  (P2P or TURN; media never hits the gateway)
+        |  WebSocket signaling (hello/offer/answer/ice) v
+Streaming Gateway  (inrealm2back: /api/v1/stream/...)   one-shot watch link -> phone /watch/#t=<ticket>
+```
+
+## What works now (phase 1 + phase 2 control plane)
+
+- Creates a stream session with the Owner API key and keeps the returned
+  publisher token in memory only.
+- Issues a one-shot, short-lived watch link (`<viewer>/watch/#t=<ticket>`) and
+  prints it (and optionally writes it to `--ready-file`).
+- Publisher WebSocket handshake (`hello` -> `hello_ok`), one RTCPeerConnection
+  per watcher, `offer`/`answer`/trickled `ice`, `bye`, `watcher_left`.
+- Real screen capture through an ffmpeg subprocess (`x11` on Linux/X11,
+  `gdigrab` on Windows, optionally limited to a window title, `lavfi` for a
+  synthetic self-test without a display).
+- VP8 software encoding via aiortc, ~real-time at the configured preset.
+- `set_quality` from the watch page re-negotiates a fresh capture track at the
+  requested Companion preset (`480p24` / `540p30` / `720p30`).
+- On exit or remote close/revoke it stops capture, closes peers and closes the
+  session on the gateway (revoking viewers if the session was closed locally).
+
+## Not implemented yet (honest status)
+
+- **Hardware encoding is not implemented.** This phase-1 reference path is
+  software VP8 (libvpx through aiortc). Hardware-first encoding
+  (NVENC/QSV/AMF/VideoToolbox or Media Foundation) with software fallback is
+  the next milestone for production performance and must keep the same
+  signaling contract.
+- No audio track, no touch/control commands (Companion Bridge), no QR image
+  rendering (the link text is printed), no adaptive bitrate beyond what
+  aiortc's congestion control does, no embedded viewer-overlay compositing.
+- Windows/macOS capture paths are implemented as ffmpeg invocations
+  (`gdigrab`, window-title capture) but have only been verified on Linux/X11
+  in this change set.
+- Capture is desktop/window based, not an in-process render-target share; a
+  hidden or minimized window cannot be captured with `gdigrab`/`x11grab`.
+
+## Safety invariants kept
+
+- No long-lived secret is written to any web page or URL. The watch link
+  carries a single-use ticket in the URL fragment; the phone exchanges it for a
+  short-lived view credential.
+- Publisher token and view credential are never written to disk or logs;
+  `--ready-file` contains only `session_id` and the one-time `watch_url`.
+- The sidecar makes outbound connections only.
+- Media is never relayed, recorded or transcoded by the gateway.
+
+## Run
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+
+# Linux/X11 (Firestorm on the same desktop), owner key from the environment:
+INREALM_OWNER_API_KEY=... python inrealm_stream_sidecar.py \
+    --api-base https://api.example --source x11 --display :0 \
+    --preset 480p24 --duration 3600
+
+# Windows: capture only the Firestorm window (title match):
+python inrealm_stream_sidecar.py --api-base https://api.example \
+    --source gdigrab --window-title "InRealm" --preset 540p30
+
+# Self-test without any display or viewer:
+python inrealm_stream_sidecar.py --api-base http://127.0.0.1:8000 \
+    --owner-key dev-owner-key-change-me --source lavfi --size 640x360 --fps 12
+```
+
+Events are emitted as JSON lines on stdout: `ready` (with `watch_url`),
+`publisher_ready`, `watcher_connected`, `answer_applied`, `peer_state`,
+`ice_state`, `stats` (every 2 s: captured/encoded frames, bytes sent),
+`watcher_left`, `quality_changed`, `session_closed`, `summary`.
+
+The session quality preset caps what a watcher may request; audio, control and
+multi-watcher links are follow-up phases. A second watcher needs another
+ticket (`POST /api/v1/stream/sessions/{id}/view-tickets`) for the same session
+when `--max-watchers` > 1.
+
+## Tests
+
+```bash
+python -m unittest discover -s tests -p 'test_*.py'   # unit tests, no network/display
+```
+
+End-to-end playback check on a development VM (backend + static viewer + a
+CDP-enabled Chromium are already running):
+
+```bash
+python tests/cdp_playback_probe.py --cdp http://127.0.0.1:9333 \
+    --url "$(python -c 'import json;print(json.load(open("/tmp/ready.json"))["watch_url"])')" \
+    --out-dir /tmp/e2e
+```
+
+The probe reports `videoWidth/videoHeight/currentTime/totalVideoFrames`, samples
+decoded pixels through a 2D canvas (mean luma, non-black ratio, colour buckets)
+and writes `watch-screenshot.png` plus `playback-report.json`. On this
+change's validation VM it decoded 640x360 VP8 video from a live X11 capture and
+observed 654 encoded frames / ~1.06 MB sent over 60 s (~141 kbit/s) at 12 fps.

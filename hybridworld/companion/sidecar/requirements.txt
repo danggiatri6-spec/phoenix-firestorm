@@ -1,0 +1,5 @@
+# InRealm Mobile Web Stream Sidecar (phase 1 reference implementation)
+aiortc==1.18.0
+aiohttp==3.14.5
+# Used only by tests/cdp_playback_probe.py (Chrome DevTools Protocol client)
+websockets==17.4

@@ -1,0 +1,682 @@
+#!/usr/bin/env python3
+"""InRealm Mobile Web Stream Sidecar (phase 1: video only).
+
+Runs next to the Firestorm Viewer on the PC and provides the PC-side WebRTC
+endpoint required by ``docs/contracts/mobile-web-stream-v1.md`` without adding
+any capture, codec or network code to the Viewer itself:
+
+  screen capture (ffmpeg)  ->  VP8 encode (aiortc/FFmpeg)  ->  WebRTC (DTLS/SRTP)
+  Gateway: create session, one-shot view ticket, signaling WebSocket
+
+The sidecar never accepts incoming network connections, never stores the
+publisher token on disk, and prints the one-time watch link for the operator
+to share (QR/message). Media flows peer-to-peer (or via the configured TURN
+server); the gateway only relays signaling.
+
+Usage (development host with an X display):
+
+    python inrealm_stream_sidecar.py --api-base http://127.0.0.1:8000 \
+        --owner-key "$INREALM_OWNER_API_KEY" --source x11 --display :99.0 \
+        --preset 480p24
+
+Requires: pip install -r requirements.txt
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import platform
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.parse
+from dataclasses import dataclass
+from typing import Any
+
+try:
+    import aiohttp
+    import av
+    from aiortc import (
+        RTCConfiguration,
+        RTCIceServer,
+        RTCPeerConnection,
+        RTCSessionDescription,
+        RTCRtpSender,
+        MediaStreamTrack,
+    )
+    from aiortc.mediastreams import VIDEO_TIME_BASE, MediaStreamError
+    from aiortc.sdp import candidate_from_sdp
+except ImportError as exc:  # pragma: no cover - import guard
+    print(
+        "Missing sidecar dependencies (%s). Install them with:\n"
+        "  pip install -r requirements.txt" % exc,
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+
+ENVELOPE_VERSION = 1
+
+# Companion StreamQualityPreset values -> (width, height, fps).
+PRESETS: dict[str, tuple[int, int, int]] = {
+    "480p24": (854, 480, 24),
+    "540p30": (960, 540, 30),
+    "720p30": (1280, 720, 30),
+}
+
+MAX_MESSAGE_BYTES = 64 * 1024
+
+
+class GatewayError(RuntimeError):
+    pass
+
+
+@dataclass
+class CaptureSpec:
+    source: str
+    width: int
+    height: int
+    fps: int
+    display: str = ":0"
+    x: int = 0
+    y: int = 0
+    window_title: str = ""
+    ffmpeg: str = "ffmpeg"
+
+
+def resolve_preset(preset: str, size_override: str | None, fps_override: int | None) -> tuple[int, int, int]:
+    width, height, fps = PRESETS[preset]
+    if size_override:
+        parts = size_override.lower().split("x")
+        if len(parts) != 2 or not all(part.isdigit() for part in parts):
+            raise ValueError("--size must look like 854x480")
+        width, height = int(parts[0]), int(parts[1])
+        if width < 160 or height < 120 or width > 3840 or height > 2160 or width % 2 or height % 2:
+            raise ValueError("--size must be even dimensions between 160x120 and 3840x2160")
+    if fps_override is not None:
+        if fps_override < 1 or fps_override > 60:
+            raise ValueError("--fps must be between 1 and 60")
+        fps = fps_override
+    return width, height, fps
+
+
+def build_capture_command(spec: CaptureSpec) -> list[str]:
+    """Build the ffmpeg command that emits raw yuv420p frames on stdout."""
+    w, h, fps = spec.width, spec.height, spec.fps
+    common_out = ["-an", "-sn", "-dn", "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"]
+    if spec.source == "x11":
+        return [
+            spec.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-f", "x11grab", "-draw_mouse", "0", "-framerate", str(fps),
+            "-video_size", f"{w}x{h}", "-i", f"{spec.display}+{spec.x},{spec.y}",
+            "-vf", f"scale={w}:{h}:flags=fast_bilinear,format=yuv420p",
+            *common_out,
+        ]
+    if spec.source == "gdigrab":
+        target = f"title={spec.window_title}" if spec.window_title else "desktop"
+        return [
+            spec.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-f", "gdigrab", "-draw_mouse", "0", "-framerate", str(fps), "-i", target,
+            "-vf", f"scale={w}:{h}:flags=fast_bilinear,format=yuv420p",
+            *common_out,
+        ]
+    if spec.source == "lavfi":
+        return [
+            spec.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-re", "-f", "lavfi", "-i", f"testsrc2=size={w}x{h}:rate={fps}",
+            "-vf", f"scale={w}:{h}:flags=fast_bilinear,format=yuv420p",
+            *common_out,
+        ]
+    raise ValueError(f"Unsupported capture source: {spec.source}")
+
+
+class ScreenCaptureTrack(MediaStreamTrack):
+    """Paced raw-frame video track backed by an ffmpeg capture subprocess."""
+
+    kind = "video"
+
+    def __init__(self, spec: CaptureSpec):
+        super().__init__()
+        self.spec = spec
+        self.command = build_capture_command(spec)
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._frame_index = 0
+        self._started_at = 0.0
+        self.frames_read = 0
+        self.started_at = 0.0
+
+    def _start(self) -> None:
+        if self._proc is not None:
+            return
+        if shutil.which(self.spec.ffmpeg) is None:
+            raise RuntimeError(f"ffmpeg executable not found: {self.spec.ffmpeg}")
+        self._proc = subprocess.Popen(
+            self.command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=self.spec.width * self.spec.height * 3,
+        )
+        self._started_at = time.monotonic()
+        self.started_at = self._started_at
+
+    def _read_frame(self) -> bytes | None:
+        proc = self._proc
+        if proc is None or proc.stdout is None:
+            return None
+        size = self.spec.width * self.spec.height * 3 // 2
+        chunks: list[bytes] = []
+        remaining = size
+        while remaining > 0:
+            chunk = proc.stdout.read(remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+        return data if len(data) == size else None
+
+    @staticmethod
+    def _fill_plane(plane: Any, source: bytes, rows: int, row_bytes: int) -> None:
+        view = memoryview(plane)
+        stride = plane.line_size
+        if stride == row_bytes:
+            view[: rows * row_bytes] = source
+            return
+        for row in range(rows):
+            dst = row * stride
+            src = row * row_bytes
+            view[dst : dst + row_bytes] = source[src : src + row_bytes]
+
+    def _frame_from_yuv(self, data: bytes) -> av.VideoFrame:
+        w, h = self.spec.width, self.spec.height
+        frame = av.VideoFrame(w, h, "yuv420p")
+        y_size = w * h
+        c_size = y_size // 4
+        self._fill_plane(frame.planes[0], data[:y_size], h, w)
+        self._fill_plane(frame.planes[1], data[y_size : y_size + c_size], h // 2, w // 2)
+        self._fill_plane(frame.planes[2], data[y_size + c_size : y_size + 2 * c_size], h // 2, w // 2)
+        return frame
+
+    async def recv(self) -> av.VideoFrame:
+        if self.readyState != "live":
+            raise MediaStreamError
+        self._start()
+        loop = asyncio.get_running_loop()
+        data = await loop.run_in_executor(None, self._read_frame)
+        if data is None:
+            self.stop()
+            raise MediaStreamError
+        frame = self._frame_from_yuv(data)
+        frame.pts = int(self._frame_index * 90000 / self.spec.fps)
+        frame.time_base = VIDEO_TIME_BASE
+        self._frame_index += 1
+        self.frames_read += 1
+        # ffmpeg paces real-time capture itself; sleep only if frames arrive early.
+        target = self._started_at + self._frame_index / self.spec.fps
+        delay = target - time.monotonic()
+        if delay > 0.001:
+            await asyncio.sleep(delay)
+        return frame
+
+    def stop(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            finally:
+                for stream in (proc.stdout, proc.stderr):
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+        super().stop()
+
+
+def _ice_server_objects(ice_servers: list[dict[str, Any]]) -> list[RTCIceServer]:
+    servers: list[RTCIceServer] = []
+    for entry in ice_servers or []:
+        urls = entry.get("urls")
+        if isinstance(urls, str):
+            urls = [urls]
+        if not urls:
+            continue
+        kwargs: dict[str, Any] = {"urls": list(urls)}
+        if entry.get("username"):
+            kwargs["username"] = entry["username"]
+        if entry.get("credential"):
+            kwargs["credential"] = entry["credential"]
+        servers.append(RTCIceServer(**kwargs))
+    return servers
+
+
+def _prefer_vp8(pc: RTCPeerConnection) -> None:
+    """Restrict the video transceiver to VP8 (phase 1 baseline codec)."""
+    capabilities = RTCRtpSender.getCapabilities("video")
+    if capabilities is None:
+        return
+    vp8 = [codec for codec in capabilities.codecs if codec.mimeType.lower() == "video/vp8"]
+    rtx = [codec for codec in capabilities.codecs if codec.mimeType.lower() == "video/rtx"]
+    if not vp8:
+        return
+    try:
+        transceivers = pc.getTransceivers()
+        if transceivers:
+            transceivers[0].setCodecPreferences(vp8 + rtx)
+    except Exception:
+        # Codec preference is an optimisation; negotiation still works without it.
+        pass
+
+
+class PeerSession:
+    """One RTCPeerConnection serving exactly one watcher."""
+
+    def __init__(self, sidecar: "StreamSidecar", watcher_id: str):
+        self.sidecar = sidecar
+        self.watcher_id = watcher_id
+        self.pc: RTCPeerConnection | None = None
+        self.track: ScreenCaptureTrack | None = None
+        self.preset = sidecar.preset
+        self.state = "new"
+        self.stats_task: asyncio.Task | None = None
+
+    def _build_track(self) -> ScreenCaptureTrack:
+        w, h, fps = resolve_preset(self.preset, self.sidecar.args.size, self.sidecar.args.fps)
+        base = self.sidecar.capture
+        spec = CaptureSpec(
+            source=base.source, width=w, height=h, fps=fps, display=base.display,
+            x=base.x, y=base.y, window_title=base.window_title, ffmpeg=base.ffmpeg,
+        )
+        return ScreenCaptureTrack(spec)
+
+    async def start(self) -> None:
+        config = RTCConfiguration(iceServers=_ice_server_objects(self.sidecar.ice_servers))
+        pc = RTCPeerConnection(configuration=config)
+        self.pc = pc
+        track = self._build_track()
+        self.track = track
+        pc.addTrack(track)
+        _prefer_vp8(pc)
+
+        @pc.on("connectionstatechange")
+        async def on_connection_state() -> None:
+            self.state = pc.connectionState
+            self.sidecar.emit("peer_state", watcher_id=self.watcher_id, state=self.state)
+            if self.state in {"failed", "closed"}:
+                await self.stop()
+
+        @pc.on("iceconnectionstatechange")
+        async def on_ice_state() -> None:
+            self.sidecar.emit("ice_state", watcher_id=self.watcher_id, state=pc.iceConnectionState)
+
+        offer = await pc.createOffer()
+        await pc.setLocalDescription(offer)
+        await self.sidecar.send({
+            "v": ENVELOPE_VERSION, "type": "offer",
+            "payload": {"to": self.watcher_id, "sdp": pc.localDescription.sdp},
+        })
+        self.stats_task = asyncio.create_task(self._sample_stats())
+
+    async def handle_answer(self, sdp: str) -> None:
+        if self.pc is None:
+            return
+        await self.pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type="answer"))
+
+    async def handle_remote_candidate(self, candidate: dict[str, Any] | None) -> None:
+        if self.pc is None:
+            return
+        if candidate is None:
+            return
+        try:
+            text = candidate.get("candidate", "")
+            if not text:
+                return
+            # aiortc parses "candidate:..." strings; some browsers send "a=candidate:".
+            if text.startswith("a="):
+                text = text[2:]
+            parsed = candidate_from_sdp(text)
+            parsed.sdpMid = candidate.get("sdpMid")
+            parsed.sdpMLineIndex = candidate.get("sdpMLineIndex")
+            await self.pc.addIceCandidate(parsed)
+        except Exception as exc:
+            self.sidecar.emit("candidate_error", watcher_id=self.watcher_id, error=str(exc))
+
+    async def _sample_stats(self) -> None:
+        try:
+            while self.pc is not None and self.pc.connectionState not in {"closed", "failed"}:
+                await asyncio.sleep(2.0)
+                await self.emit_stats()
+        except asyncio.CancelledError:
+            pass
+
+    async def emit_stats(self) -> dict[str, Any]:
+        summary: dict[str, Any] = {
+            "watcher_id": self.watcher_id,
+            "frames_captured": self.track.frames_read if self.track else 0,
+            "state": self.state,
+            "bytes_sent": 0,
+            "frames_encoded": 0,
+            "packets_sent": 0,
+        }
+        if self.pc is not None:
+            try:
+                report = await self.pc.getStats()
+                for stat in report.values():
+                    if getattr(stat, "type", None) == "outbound-rtp":
+                        summary["bytes_sent"] = max(summary["bytes_sent"], int(getattr(stat, "bytesSent", 0) or 0))
+                        summary["frames_encoded"] = max(summary["frames_encoded"], int(getattr(stat, "framesEncoded", 0) or 0))
+                        summary["packets_sent"] = max(summary["packets_sent"], int(getattr(stat, "packetsSent", 0) or 0))
+            except Exception:
+                pass
+        self.sidecar.emit("stats", **summary)
+        return summary
+
+    async def stop(self) -> None:
+        if self.stats_task is not None:
+            self.stats_task.cancel()
+            self.stats_task = None
+        pc, self.pc = self.pc, None
+        if pc is not None:
+            try:
+                await pc.close()
+            except Exception:
+                pass
+        track, self.track = self.track, None
+        if track is not None:
+            track.stop()
+
+
+class StreamSidecar:
+    def __init__(self, args: argparse.Namespace):
+        self.args = args
+        self.preset = args.preset
+        self.ice_servers: list[dict[str, Any]] = []
+        self.session_id: str = ""
+        self.publisher_token: str = ""
+        self.ws: Any = None
+        self.peers: dict[str, PeerSession] = {}
+        self.stop_event = asyncio.Event()
+        self.watchers_seen = 0
+        self.last_stats: dict[str, Any] = {}
+        width, height, fps = resolve_preset(args.preset, args.size, args.fps)
+        source = args.source or _default_source()
+        self.capture = CaptureSpec(
+            source=source, width=width, height=height, fps=fps,
+            display=args.display or os.environ.get("DISPLAY", ":0"),
+            x=args.x, y=args.y, window_title=args.window_title or "", ffmpeg=args.ffmpeg,
+        )
+        self.api_base = args.api_base.rstrip("/")
+        self._closed_remotely = False
+
+    # -- output -----------------------------------------------------------
+
+    def emit(self, event: str, **fields: Any) -> None:
+        line = json.dumps({"event": event, **fields}, ensure_ascii=False, separators=(",", ":"))
+        print(line, flush=True)
+
+    # -- gateway HTTP -----------------------------------------------------
+
+    async def _http(self, session: aiohttp.ClientSession, method: str, path: str, headers: dict[str, str]) -> dict[str, Any]:
+        url = self.api_base + path
+        async with session.request(method, url, headers={"Accept": "application/json", **headers}) as response:
+            text = await response.text()
+            if response.status >= 400:
+                raise GatewayError(f"{method} {path} -> HTTP {response.status}: {text[:300]}")
+            return json.loads(text) if text else {}
+
+    async def create_session(self, http: aiohttp.ClientSession) -> None:
+        body = {"quality_preset": self.args.preset, "max_watchers": self.args.max_watchers}
+        async with http.post(
+            self.api_base + "/api/v1/stream/sessions",
+            headers={"Accept": "application/json", "X-API-Key": self.args.owner_key},
+            json=body,
+        ) as response:
+            text = await response.text()
+            if response.status >= 400:
+                raise GatewayError(f"create session -> HTTP {response.status}: {text[:300]}")
+            created = json.loads(text)
+        self.session_id = created["id"]
+        self.publisher_token = created["publisher_token"]
+        self.ws_url = _signaling_url(created, self.api_base)
+
+    async def issue_watch_link(self, http: aiohttp.ClientSession) -> dict[str, Any]:
+        ticket = await self._http(
+            http, "POST", f"/api/v1/stream/sessions/{urllib.parse.quote(self.session_id)}/view-tickets",
+            {"X-InRealm-Stream-Publisher": self.publisher_token},
+        )
+        return ticket
+
+    async def close_session(self, http: aiohttp.ClientSession, revoke_viewers: bool = False) -> None:
+        if not self.session_id:
+            return
+        headers = {"X-InRealm-Stream-Publisher": self.publisher_token}
+        try:
+            if revoke_viewers:
+                await self._http(http, "POST", f"/api/v1/stream/sessions/{self.session_id}/revoke-viewers", headers)
+            await self._http(http, "POST", f"/api/v1/stream/sessions/{self.session_id}/close", headers)
+            self.emit("session_closed", session_id=self.session_id)
+        except Exception as exc:
+            self.emit("session_close_error", error=str(exc))
+
+    # -- signaling --------------------------------------------------------
+
+    async def send(self, frame: dict[str, Any]) -> None:
+        ws = self.ws
+        if ws is None or ws.closed:
+            return
+        await ws.send_str(json.dumps(frame, separators=(",", ":")))
+
+    async def start_peer(self, watcher_id: str) -> None:
+        old = self.peers.pop(watcher_id, None)
+        if old is not None:
+            await old.stop()
+        peer = PeerSession(self, watcher_id)
+        self.peers[watcher_id] = peer
+        self.watchers_seen += 1
+        width, height, fps = resolve_preset(self.preset, self.args.size, self.args.fps)
+        self.emit("watcher_connected", watcher_id=watcher_id, preset=self.preset,
+                  size=f"{width}x{height}@{fps}")
+        try:
+            await peer.start()
+        except Exception as exc:
+            self.emit("peer_error", watcher_id=watcher_id, error=str(exc))
+            self.peers.pop(watcher_id, None)
+            await peer.stop()
+
+    async def handle_frame(self, frame: dict[str, Any]) -> None:
+        if frame.get("v") != ENVELOPE_VERSION:
+            return
+        message_type = frame.get("type")
+        payload = frame.get("payload") or {}
+        if message_type == "hello_ok":
+            self.ice_servers = payload.get("ice_servers") or []
+            self.emit("publisher_ready", session_id=self.session_id, status=payload.get("status"))
+            return
+        if message_type in {"error", "pong"}:
+            if message_type == "error":
+                self.emit("gateway_error", code=payload.get("code"), message=payload.get("message"))
+            return
+        if message_type == "session_ended":
+            self._closed_remotely = True
+            self.emit("session_ended", reason=payload.get("reason"))
+            self.stop_event.set()
+            return
+        if message_type == "watcher_joined":
+            await self.start_peer(str(payload.get("watcher_id", "")))
+            return
+        if message_type == "watcher_left":
+            watcher_id = str(payload.get("watcher_id", ""))
+            peer = self.peers.pop(watcher_id, None)
+            if peer is not None:
+                stats = await peer.emit_stats()
+                self.last_stats[watcher_id] = stats
+                await peer.stop()
+            self.emit("watcher_left", watcher_id=watcher_id)
+            if self.args.exit_on_watcher_leave and self.watchers_seen > 0 and not self.peers:
+                self.stop_event.set()
+            return
+        if message_type == "answer":
+            peer = self.peers.get(str(payload.get("from", "")))
+            if peer is not None:
+                await peer.handle_answer(str(payload.get("sdp", "")))
+                self.emit("answer_applied", watcher_id=peer.watcher_id)
+            return
+        if message_type == "ice":
+            peer = self.peers.get(str(payload.get("from", "")))
+            if peer is not None:
+                await peer.handle_remote_candidate(payload.get("candidate"))
+            return
+        if message_type == "bye":
+            watcher_id = str(payload.get("from", ""))
+            peer = self.peers.pop(watcher_id, None)
+            if peer is not None:
+                await peer.stop()
+                self.emit("watcher_bye", watcher_id=watcher_id)
+            return
+        if message_type == "set_quality":
+            watcher_id = str(payload.get("from", ""))
+            preset = str(payload.get("preset", ""))
+            applied = preset in PRESETS
+            if applied:
+                self.preset = preset
+            peer = self.peers.get(watcher_id)
+            if peer is not None and applied:
+                # Re-negotiate with a fresh capture track at the new preset.
+                await self.start_peer(watcher_id)
+            await self.send({
+                "v": ENVELOPE_VERSION, "type": "set_quality_result",
+                "payload": {"to": watcher_id, "preset": preset, "applied": applied},
+            })
+            self.emit("quality_changed", watcher_id=watcher_id, preset=preset, applied=applied)
+
+    # -- main loop --------------------------------------------------------
+
+    async def run(self) -> int:
+        timeout = aiohttp.ClientTimeout(total=20)
+        async with aiohttp.ClientSession(timeout=timeout) as http:
+            try:
+                await self.create_session(http)
+                ticket = await self.issue_watch_link(http)
+            except Exception as exc:
+                self.emit("fatal", error=str(exc))
+                return 1
+
+            self.emit(
+                "ready", session_id=self.session_id, watch_url=ticket["watch_url"],
+                ticket_expires_at=ticket["expires_at"], preset=self.preset,
+                capture={"source": self.capture.source, "width": self.capture.width,
+                         "height": self.capture.height, "fps": self.capture.fps},
+            )
+            if self.args.ready_file:
+                with open(self.args.ready_file, "w", encoding="utf-8") as handle:
+                    json.dump({"session_id": self.session_id, "watch_url": ticket["watch_url"]}, handle)
+
+            try:
+                async with http.ws_connect(self.ws_url, heartbeat=20, max_msg_size=MAX_MESSAGE_BYTES) as ws:
+                    self.ws = ws
+                    await self.send({
+                        "v": ENVELOPE_VERSION, "type": "hello",
+                        "payload": {"role": "publisher", "credential": self.publisher_token},
+                    })
+                    loop = asyncio.get_running_loop()
+                    for sig_name in (signal.SIGINT, signal.SIGTERM):
+                        try:
+                            loop.add_signal_handler(sig_name, self.stop_event.set)
+                        except (NotImplementedError, RuntimeError):
+                            pass
+                    deadline = loop.time() + self.args.duration if self.args.duration else None
+                    while not self.stop_event.is_set():
+                        wait_for = 1.0
+                        if deadline is not None:
+                            remaining = deadline - loop.time()
+                            if remaining <= 0:
+                                break
+                            wait_for = min(wait_for, remaining)
+                        try:
+                            message = await ws.receive(timeout=wait_for)
+                        except asyncio.TimeoutError:
+                            continue
+                        if message.type == aiohttp.WSMsgType.TEXT:
+                            try:
+                                frame = json.loads(message.data)
+                            except ValueError:
+                                continue
+                            await self.handle_frame(frame)
+                        elif message.type in {
+                            aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING,
+                            aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR,
+                        }:
+                            self.emit("signaling_closed", code=ws.close_code)
+                            if not self._closed_remotely and not self.args.exit_on_watcher_leave:
+                                self.emit("signaling_lost", code=ws.close_code)
+                            break
+            except Exception as exc:
+                self.emit("signaling_error", error=str(exc))
+
+            self.ws = None
+            for watcher_id in list(self.peers):
+                peer = self.peers.pop(watcher_id)
+                self.last_stats[watcher_id] = await peer.emit_stats()
+                await peer.stop()
+            await self.close_session(http, revoke_viewers=not self._closed_remotely)
+            self.emit("summary", session_id=self.session_id, watchers_served=self.watchers_seen,
+                      stats=self.last_stats)
+            return 0
+
+
+def _default_source() -> str:
+    system = platform.system().lower()
+    if system == "windows":
+        return "gdigrab"
+    if system == "linux" and os.environ.get("DISPLAY"):
+        return "x11"
+    return "lavfi"
+
+
+def _signaling_url(created: dict[str, Any], api_base: str) -> str:
+    parsed = urllib.parse.urlsplit(api_base)
+    scheme = "wss" if parsed.scheme == "https" else "ws"
+    return f"{scheme}://{parsed.netloc}/api/v1/stream/sessions/{urllib.parse.quote(created['id'])}/signal"
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="InRealm Mobile Web Stream Sidecar (video only)")
+    parser.add_argument("--api-base", default=os.environ.get("INREALM_API_BASE", "http://127.0.0.1:8000"))
+    parser.add_argument("--owner-key", default=os.environ.get("INREALM_OWNER_API_KEY", ""))
+    parser.add_argument("--preset", choices=sorted(PRESETS), default="480p24")
+    parser.add_argument("--size", default=None, help="Capture size override WxH (even dimensions)")
+    parser.add_argument("--fps", type=int, default=None, help="Capture fps override")
+    parser.add_argument("--source", choices=["x11", "gdigrab", "lavfi"], default=None)
+    parser.add_argument("--display", default=None, help="X11 display for x11grab, e.g. :99.0")
+    parser.add_argument("--x", type=int, default=0)
+    parser.add_argument("--y", type=int, default=0)
+    parser.add_argument("--window-title", default="", help="gdigrab: capture only the window with this title")
+    parser.add_argument("--ffmpeg", default=os.environ.get("INREALM_FFMPEG", "ffmpeg"))
+    parser.add_argument("--max-watchers", type=int, default=1, choices=[1, 2, 3, 4])
+    parser.add_argument("--duration", type=float, default=0.0, help="Auto close the session after N seconds")
+    parser.add_argument("--exit-on-watcher-leave", action="store_true")
+    parser.add_argument("--ready-file", default=None, help="Write session_id/watch_url JSON when ready")
+    args = parser.parse_args(argv)
+    if not args.owner_key:
+        parser.error("--owner-key or INREALM_OWNER_API_KEY is required")
+    resolve_preset(args.preset, args.size, args.fps)  # validate early
+    return args
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    return asyncio.run(StreamSidecar(args).run())
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
