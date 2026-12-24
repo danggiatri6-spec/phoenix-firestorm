@@ -104,3 +104,11 @@ The next safe step is to compile this branch in a Firestorm build environment, r
 
 - Follow-up menu-state fix: the Advanced GLTF menu's shared `enable_gltf()` predicate now returns false in Player mode. This hides/disables the GLTF authoring submenu actions at the menu-state layer as well as guarding their handlers. GLTF scene rendering itself is not disabled.
 - Commit: `3b03c75452e220828444655e3cefa05456d311a2`.
+
+
+### Advanced terrain authoring callback gate
+
+- Added Player-mode guards to Advanced terrain rebuild and local terrain paint-map create/delete callbacks. Player mode now ignores these maintenance/authoring actions before terrain state or local material settings are changed.
+- This is handler-level protection; menu visibility/enable-state polish for these specific Advanced terrain entries remains a separate follow-up.
+- Commit: `300a2e790083f5344bb700b7ae46bd3ea1c8c5c0`.
+- Validation: source edits committed; no Firestorm compile or runtime test was run.
