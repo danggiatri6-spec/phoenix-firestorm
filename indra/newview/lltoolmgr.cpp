@@ -99,6 +99,11 @@ private:
 
     void selectTool(const LLSD& event) const
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+        {
+            return;
+        }
+
         if (!event.has("tool_name"))
         {
             LL_WARNS() << "selectTool: called without tool_name" << LL_ENDL;
