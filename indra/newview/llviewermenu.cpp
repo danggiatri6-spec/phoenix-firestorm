@@ -3470,6 +3470,9 @@ class LLEnableEditParticleSource : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return false;
+
         LLObjectSelectionHandle handle = LLSelectMgr::instance().getSelection();
 
         if (handle->getObjectCount() >= 1)
@@ -3500,6 +3503,9 @@ class LLEditParticleSource : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return true;
+
         LLViewerObject* objectp = LLSelectMgr::getInstance()->getSelection()->getPrimaryObject();
         if (objectp)
         {
@@ -10475,6 +10481,9 @@ class LLAdvancedClickGLTFOpen: public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return true;
+
         static LLCachedControl<bool> can_use_shaders(gSavedSettings, "RenderCanUseGLTFPBROpaqueShaders", true);
         if (can_use_shaders)
         {
@@ -10493,6 +10502,9 @@ class LLAdvancedClickGLTFSaveAs : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return true;
+
         LL::GLTFSceneManager::instance().saveAs();
         return true;
     }
@@ -10502,6 +10514,9 @@ class LLAdvancedClickGLTFUpload: public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return true;
+
         LL::GLTFSceneManager::instance().uploadSelection();
         return true;
     }
@@ -10511,6 +10526,9 @@ class LLAdvancedClickGLTFEdit : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return true;
+
         LLFloaterReg::showInstance("gltf_asset_editor");
         return true;
     }
