@@ -33,7 +33,7 @@ bool LLPanelAvatarCatalog::postBuild()
         return true;
     }
 
-    if (entries.empty())
+    if (entries.size() == 0)
     {
         status->setText("Your local catalog is empty. Add a saved Outfit folder to begin.");
     }
