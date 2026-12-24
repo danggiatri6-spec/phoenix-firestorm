@@ -60,3 +60,11 @@ The next safe step is to compile this branch in a Firestorm build environment, r
 - Fixed `InRealmSlHostBridge::renderWorldPass()`: when the mode is Standard SL, it now stops after audio-state coordination and does not render cached InRealm scene geometry. This prevents stale InRealm content from continuing to draw after leaving the mode.
 - This is a narrow correctness fix, not the completed Player/Creator mode system. No CEF process suppression, inventory fetch change, voice connection change, Creator menu gating, or Player graphics preset is claimed as implemented.
 - Commit: `07d8d5e67b75f04dee3d513ed0367ee1c55cd5d0`.
+
+
+## Player / Creator mode foundation
+
+- Added the persistent Boolean setting `InRealmCreatorMode`, defaulting to Player (`false`). This is deliberately separate from `ViewerRenderMode`, which continues to represent Standard SL versus InRealm scene rendering.
+- Added a Build-menu toggle for Creator mode using Firestorm's existing generic `CheckControl` / `ToggleControl` listeners. This provides a post-login mode state entry without changing authentication or requiring a relog.
+- Player mode is explicitly intended to retain the native appearance/outfit system, AO and animation playback, EEP environment/sky controls, audio/music, social features, movement, and InRealm scene playback.
+- Scope of this first slice: persisted mode state and UI toggle only. It does not yet gate Build tools, stop Creator background work, defer CEF, or claim a performance improvement. Those integrations must consume this setting in their actual entry points and lifecycle paths.
