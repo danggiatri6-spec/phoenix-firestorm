@@ -8,6 +8,8 @@
 #include "llpanelavatarcatalog.h"
 
 #include "llavatarcatalogstorage.h"
+#include "llinventorymodel.h"
+#include "llviewerfoldertype.h"
 #include "lltextbox.h"
 #include "llui.h"
 
@@ -49,13 +51,41 @@ void LLPanelAvatarCatalog::refreshStatus()
     if (entries.size() == 0)
     {
         status->setText("Your local catalog is empty. Add a saved Outfit folder to begin.");
+        return;
     }
-    else
+
+    // The local catalog stores folder IDs, not wearable assets. Revalidate each
+    // binding against the live SL Inventory every time the tab is opened so
+    // deleted, moved to trash, or otherwise unavailable folders are not offered
+    // as wearable catalog entries.
+    S32 valid_outfits = 0;
+    S32 unavailable_outfits = 0;
+    for (S32 index = 0; index < entries.size(); ++index)
     {
-        status->setText(std::to_string(entries.size()) +
-                        " local Outfit entries are saved for this account. "
-                        "Outfit card display and folder validation are being added next.");
+        const LLUUID outfit_id = entries[index]["outfit_id"].asUUID();
+        LLViewerInventoryCategory* category =
+            outfit_id.isNull() ? nullptr : gInventory.getCategory(outfit_id);
+
+        if (category && category->getPreferredType() == LLFolderType::FT_OUTFIT)
+        {
+            ++valid_outfits;
+        }
+        else
+        {
+            ++unavailable_outfits;
+        }
     }
+
+    std::string message = std::to_string(valid_outfits) +
+                         " available Outfit folders in your local catalog.";
+    if (unavailable_outfits > 0)
+    {
+        message += " " + std::to_string(unavailable_outfits) +
+                   " saved entr" + (unavailable_outfits == 1 ? "y is" : "ies are") +
+                   " unavailable in the current Inventory; remove or restore the "
+                   "corresponding folder to resolve it.";
+    }
+    status->setText(message);
 }
 
 void LLPanelAvatarCatalog::onFilterSubStringChanged(
