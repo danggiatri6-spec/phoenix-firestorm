@@ -171,3 +171,27 @@ Never accept a raw SL command URL from a remote catalog server and execute it wi
 - Firestorm target branch: `indra/newview/llfloateravatarwelcomepack.cpp` and `skins/default/xui/en/floater_avatar_welcome_pack.xml` — existing Welcome Pack web container; not the native My Outfits system.
 - Linden Lab documentation: “Saving your avatar's appearance with outfits” — outfit links, gallery thumbnails, and wear/replace behavior.
 - Viewer URI namespace documents `wear_folder` and `add_folder`; these are Viewer commands, not a remote asset-delivery API.
+
+
+## 12. Firestorm 7.2.5 integration seam audit
+
+The target branch was inspected before selecting the first code integration point:
+
+- `LLSidepanelAppearance::onOpen()` in `indra/newview/llsidepanelappearance.cpp` already routes the Avatar area to `my_outfits`, `now_wearing`, `edit_outfit`, and `edit_shape`. Its first-open default is My Outfits.
+- `skins/default/xui/en/sidepanel_appearance.xml` defines the existing appearance panel layout. It currently has the outfit filter and action controls; it does not define an Avatar Catalog tab.
+- `LLOutfitGallery::wearSelectedOutfit()` in `indra/newview/lloutfitgallery.cpp` delegates to `LLAppearanceMgr::replaceCurrentOutfit()`.
+- `LLOutfitListBase::performAction()` and the outfit context menu in `indra/newview/lloutfitslist.cpp` already route replace/add actions through `LLAppearanceMgr`.
+- `indra/newview/llappearancemgr.h` exposes the native category wear APIs, including `replaceCurrentOutfit(const LLUUID&)` and `addCategoryToCurrentOutfit(const LLUUID&)`.
+
+### Consequence for implementation
+
+Do not fork or modify the existing Outfit Gallery to make it double as the catalog. Add a separate catalog panel owned by the Avatar appearance area, then route its two primary actions to the existing manager:
+
+- Replace: `LLAppearanceMgr::instance().replaceCurrentOutfit(folder_id)`.
+- Add: `LLAppearanceMgr::instance().addCategoryToCurrentOutfit(folder_id)`.
+
+Before either call, resolve the UUID using `gInventory`, verify the category exists and is an allowed outfit folder on the current grid, and wait for required inventory contents to be fetched. The manager remains responsible for the actual appearance transition.
+
+The first UI integration should be additive: preserve the current My Outfits default and all existing tabs/actions. A Catalog entry should not become a new SL inventory folder automatically; it is only a local metadata record linked to an existing folder. The exact XUI container/control design and panel lifecycle still need implementation and build validation.
+
+**Audit scope:** this is source inspection of the named files on `migration/inrealm-firestorm-7.2.5`; no C++ or XUI source was changed in this commit, and no build/runtime test is claimed.
