@@ -19,6 +19,7 @@
 #include <fstream>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace hybridworld::inrealm {
 
@@ -63,6 +64,23 @@ GlbRenderState& glbState() {
     static GlbRenderState st;
     return st;
 }
+
+void destroyGlbModelGpu(GlbModelGpu& model) {
+    std::unordered_set<GLuint> textures;
+    for (auto& primitive : model.primitives) {
+        if (primitive.vao) glDeleteVertexArrays(1, &primitive.vao);
+        if (primitive.vbo) glDeleteBuffers(1, &primitive.vbo);
+        if (primitive.ebo) glDeleteBuffers(1, &primitive.ebo);
+        if (primitive.tex_id) textures.insert(primitive.tex_id);
+        primitive.vao = primitive.vbo = primitive.ebo = primitive.tex_id = 0;
+        primitive.index_count = 0;
+    }
+    for (GLuint texture : textures) {
+        glDeleteTextures(1, &texture);
+    }
+    model.primitives.clear();
+}
+
 
 const char* kGlbVS = R"GLSL(
 #version 330 core
@@ -196,6 +214,12 @@ void uploadPendingModelToGpu(const std::string& key, const tinygltf::Model& mode
         std::lock_guard<std::mutex> cache_lock(st.model_mtx);
         if (st.gpu_models.find(key) != st.gpu_models.end()) return;
     }
+    GLint prev_vao = 0, prev_array_buffer = 0, prev_active_texture = GL_TEXTURE0, prev_texture_2d = 0;
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_array_buffer);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active_texture);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_texture_2d);
+
     GlbModelGpu gpu;
     gpu.bbox_min[0] = gpu.bbox_min[1] = gpu.bbox_min[2] = 1e9f;
     gpu.bbox_max[0] = gpu.bbox_max[1] = gpu.bbox_max[2] = -1e9f;
@@ -369,14 +393,51 @@ void uploadPendingModelToGpu(const std::string& key, const tinygltf::Model& mode
         gpu.bbox_min[0] = gpu.bbox_min[1] = gpu.bbox_min[2] = -0.5f;
         gpu.bbox_max[0] = gpu.bbox_max[1] = gpu.bbox_max[2] = 0.5f;
     }
+    bool inserted = false;
     {
         std::lock_guard<std::mutex> lock(st.model_mtx);
-        if (st.gpu_models.find(key) == st.gpu_models.end())
+        if (st.gpu_models.find(key) == st.gpu_models.end()) {
             st.gpu_models.emplace(key, std::move(gpu));
+            inserted = true;
+        }
     }
+    if (!inserted) {
+        // Another upload won the cache race; dispose of this duplicate GPU allocation.
+        destroyGlbModelGpu(gpu);
+    }
+
+    // Restore the viewer's bindings; element-array binding is VAO state and is restored
+    // by rebinding the previous VAO.
+    glBindVertexArray(static_cast<GLuint>(prev_vao));
+    glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prev_array_buffer));
+    glActiveTexture(static_cast<GLenum>(prev_active_texture));
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_texture_2d));
 }
 
 } // namespace
+
+void releaseInRealmSceneBuilderGpuResources() {
+    auto& st = glbState();
+    std::vector<GlbModelGpu> retired_models;
+    GLuint program = 0;
+    {
+        std::lock_guard<std::mutex> cache_lock(st.model_mtx);
+        st.pending_models.clear();
+        retired_models.reserve(st.gpu_models.size());
+        for (auto& entry : st.gpu_models) {
+            retired_models.push_back(std::move(entry.second));
+        }
+        st.gpu_models.clear();
+        program = st.program;
+        st.program = 0;
+        st.attempted = false;
+        st.u_mvp = st.u_model = st.u_base_color = st.u_has_tex = st.u_tex = st.u_sun_dir = -1;
+    }
+    for (auto& model : retired_models) {
+        destroyGlbModelGpu(model);
+    }
+    if (program) glDeleteProgram(program);
+}
 
 InRealmSceneBuilder::~InRealmSceneBuilder() = default;
 
@@ -469,7 +530,11 @@ int InRealmSceneBuilder::addLocalGlb(const std::string& file_path, const std::ar
     }
 
     const std::string key = "local:" + file_path;
-    glbState().pending_models[key] = std::move(model);
+    {
+        auto& cache = glbState();
+        std::lock_guard<std::mutex> cache_lock(cache.model_mtx);
+        cache.pending_models.insert_or_assign(key, std::move(model));
+    }
 
     std::lock_guard<std::mutex> lk(mtx_);
     SceneBuilderItem item;
@@ -514,12 +579,16 @@ bool InRealmSceneBuilder::attachGlbToSelected(const std::string& file_path, std:
         return false;
     }
     const std::string key = "local:" + file_path;
-    glbState().pending_models[key] = std::move(model);
 
     std::lock_guard<std::mutex> lk(mtx_);
     if (selected_index_ < 0 || selected_index_ >= static_cast<int>(items_.size())) {
         out_error = "No item selected";
         return false;
+    }
+    {
+        auto& cache = glbState();
+        std::lock_guard<std::mutex> cache_lock(cache.model_mtx);
+        cache.pending_models.insert_or_assign(key, std::move(model));
     }
     items_[selected_index_].local_glb_path = file_path;
     items_[selected_index_].model_key = key;
@@ -668,14 +737,41 @@ void InRealmSceneBuilder::renderAll(const std::array<float, 3>& /*camera_pos*/) 
     int sel = -1;
     {
         std::lock_guard<std::mutex> lk(mtx_);
-        if (items_.empty()) return;
         items = items_;
         anchor = anchor_pos_;
         sel = selected_index_;
     }
 
+    std::unordered_set<std::string> live_model_keys;
+    for (const auto& item : items) {
+        if (!item.model_key.empty()) live_model_keys.insert(item.model_key);
+    }
+
     auto& st = glbState();
+    std::vector<GlbModelGpu> retired_models;
     std::unordered_map<std::string, tinygltf::Model> pending_models;
+    {
+        std::lock_guard<std::mutex> cache_lock(st.model_mtx);
+        for (auto it = st.pending_models.begin(); it != st.pending_models.end();) {
+            if (live_model_keys.find(it->first) == live_model_keys.end()) {
+                it = st.pending_models.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (auto it = st.gpu_models.begin(); it != st.gpu_models.end();) {
+            if (live_model_keys.find(it->first) == live_model_keys.end()) {
+                retired_models.push_back(std::move(it->second));
+                it = st.gpu_models.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    for (auto& retired : retired_models) {
+        destroyGlbModelGpu(retired);
+    }
+    if (items.empty()) return;
     {
         std::lock_guard<std::mutex> cache_lock(st.model_mtx);
         pending_models.swap(st.pending_models);
@@ -692,6 +788,13 @@ void InRealmSceneBuilder::renderAll(const std::array<float, 3>& /*camera_pos*/) 
     mat4Mul(proj, mv, vp);
 
     if (ensureGlbShader()) {
+        GLint prev_program = 0, prev_vao = 0, prev_active_texture = GL_TEXTURE0, prev_texture_0 = 0;
+        glGetIntegerv(GL_CURRENT_PROGRAM, &prev_program);
+        glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active_texture);
+        glActiveTexture(GL_TEXTURE0);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_texture_0);
+
         glUseProgram(st.program);
         glUniform3f(st.u_sun_dir, 0.45f, 0.35f, 0.82f);
 
@@ -736,9 +839,11 @@ void InRealmSceneBuilder::renderAll(const std::array<float, 3>& /*camera_pos*/) 
                 glBindVertexArray(gp.vao);
                 glDrawElements(GL_TRIANGLES, gp.index_count, GL_UNSIGNED_INT, nullptr);
             }
-            glBindVertexArray(0);
         }
-        glUseProgram(0);
+        glBindVertexArray(static_cast<GLuint>(prev_vao));
+        glUseProgram(static_cast<GLuint>(prev_program));
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_texture_0));
+        glActiveTexture(static_cast<GLenum>(prev_active_texture));
     }
 
     // Draw placeholder markers + selection highlight box using immediate gGL lines
@@ -755,11 +860,24 @@ void InRealmSceneBuilder::renderAll(const std::array<float, 3>& /*camera_pos*/) 
         float bmin[3] = {-0.6f, -0.6f, 0.0f};
         float bmax[3] = {0.6f, 0.6f, 1.8f};
         if (!is_placeholder) {
-            auto it = st.gpu_models.find(item.model_key);
-            if (it != st.gpu_models.end()) {
+            std::array<float, 3> model_bbox_min{};
+            std::array<float, 3> model_bbox_max{};
+            bool has_model_bounds = false;
+            {
+                std::lock_guard<std::mutex> cache_lock(st.model_mtx);
+                auto it = st.gpu_models.find(item.model_key);
+                if (it != st.gpu_models.end()) {
+                    for (int k = 0; k < 3; ++k) {
+                        model_bbox_min[k] = it->second.bbox_min[k];
+                        model_bbox_max[k] = it->second.bbox_max[k];
+                    }
+                    has_model_bounds = true;
+                }
+            }
+            if (has_model_bounds) {
                 for (int k = 0; k < 3; ++k) {
-                    bmin[k] = it->second.bbox_min[k] * item.scale[k];
-                    bmax[k] = it->second.bbox_max[k] * item.scale[k];
+                    bmin[k] = model_bbox_min[k] * item.scale[k];
+                    bmax[k] = model_bbox_max[k] * item.scale[k];
                 }
             }
         }
