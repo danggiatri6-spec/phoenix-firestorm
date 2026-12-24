@@ -642,11 +642,14 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
         return;
     }
 
-    // Drain deferred InRealm GL deletions once per active viewer frame without
-    // invoking any InRealm scene rendering while Standard SL mode is selected.
-    if (hybridworld::inrealm::InRealmSlHostBridge::instanceExists())
+    // Ensure InRealm host bridge exists and is initialized once agent is in a region
+    // (Standard SL mode stays default until a parcel actually binds an InRealm scene).
     {
-        hybridworld::inrealm::InRealmSlHostBridge::instance().processPendingGpuDeletes();
+        auto& inrealm_bridge = hybridworld::inrealm::InRealmSlHostBridge::instance();
+        inrealm_bridge.ensureRuntimeInitialized();
+        // Drain deferred InRealm GL deletions once per active viewer frame without
+        // invoking any InRealm scene rendering while Standard SL mode is selected.
+        inrealm_bridge.processPendingGpuDeletes();
     }
 
     // Watchdog for remote mobile touch movement (auto-release on stalled network).

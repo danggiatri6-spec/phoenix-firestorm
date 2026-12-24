@@ -44,6 +44,9 @@ public:
         const LLUUID& self_avatar_id
     );
     void shutdown();
+    bool isInitialized() const { return initialized_; }
+    // Lazily initialize once per logged-in agent/region session on main thread.
+    void ensureRuntimeInitialized();
 
     void onAgentParcelChanged();
     void processPendingGpuDeletes();

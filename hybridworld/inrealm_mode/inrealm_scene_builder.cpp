@@ -1,6 +1,7 @@
 #include "llviewerprecompiledheaders.h"
 #include "inrealm_scene_builder.h"
 #include "inrealm_scene_pack_policy.h"
+#include "inrealm_asset_limits_policy.h"
 
 #include "llcorehttputil.h"
 #include "llcoros.h"
@@ -60,6 +61,35 @@ struct GlbRenderState {
     std::unordered_map<std::string, tinygltf::Model> pending_models;
     std::unordered_map<std::string, GlbModelGpu> gpu_models;
 };
+
+bool validateLoadedGlbModel(const tinygltf::Model& model, std::size_t glb_size, std::string& out_error)
+{
+    std::uint64_t primitive_count = 0;
+    std::uint64_t position_vertices = 0;
+    for (const auto& mesh : model.meshes)
+    {
+        primitive_count += mesh.primitives.size();
+        for (const auto& prim : mesh.primitives)
+        {
+            auto it = prim.attributes.find("POSITION");
+            if (it != prim.attributes.end() && it->second >= 0 && it->second < static_cast<int>(model.accessors.size()))
+            {
+                position_vertices += model.accessors[it->second].count;
+            }
+        }
+    }
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> image_dims;
+    image_dims.reserve(model.images.size());
+    for (const auto& img : model.images)
+    {
+        if (img.width > 0 && img.height > 0)
+        {
+            image_dims.emplace_back(static_cast<std::uint32_t>(img.width), static_cast<std::uint32_t>(img.height));
+        }
+    }
+    return hybridworld::inrealm::policy::validateGlbModelLimits(
+        glb_size, model.nodes.size(), model.meshes.size(), primitive_count, position_vertices, image_dims, out_error);
+}
 
 GlbRenderState& glbState() {
     static GlbRenderState st;
@@ -472,11 +502,21 @@ bool InRealmSceneBuilder::loadCloudModel(
     }
     if (!model_cached)
     {
+        if (!policy::validateDownloadSize(glb_bytes.size(), policy::kMaxGlbBytes, out_error))
+        {
+            out_error = "Cloud GLB rejected: " + out_error;
+            return false;
+        }
         tinygltf::TinyGLTF loader;
         tinygltf::Model model;
         std::string err, warn;
         if (!loader.LoadBinaryFromMemory(&model, &err, &warn, glb_bytes.data(), static_cast<unsigned int>(glb_bytes.size()))) {
             out_error = "GLB parse failed: " + err;
+            return false;
+        }
+        if (!validateLoadedGlbModel(model, glb_bytes.size(), out_error))
+        {
+            out_error = "Cloud GLB limits rejected: " + out_error;
             return false;
         }
         std::lock_guard<std::mutex> cache_lock(st.model_mtx);
@@ -572,11 +612,24 @@ int InRealmSceneBuilder::addPlaceholder(const std::string& kind, const std::arra
 }
 
 bool InRealmSceneBuilder::attachGlbToSelected(const std::string& file_path, std::string& out_error) {
+    std::error_code fs_ec;
+    const auto fs_size = std::filesystem::file_size(file_path, fs_ec);
+    if (!fs_ec && !policy::validateDownloadSize(static_cast<std::size_t>(fs_size), policy::kMaxGlbBytes, out_error))
+    {
+        out_error = "Local GLB rejected: " + out_error;
+        return false;
+    }
     tinygltf::TinyGLTF loader;
     tinygltf::Model model;
     std::string err, warn;
     if (!loader.LoadBinaryFromFile(&model, &err, &warn, file_path)) {
         out_error = "Failed to load GLB: " + err;
+        return false;
+    }
+    const std::size_t loaded_glb_bytes = fs_ec ? policy::kMaxGlbBytes : static_cast<std::size_t>(fs_size);
+    if (!validateLoadedGlbModel(model, loaded_glb_bytes, out_error))
+    {
+        out_error = "Local GLB limits rejected: " + out_error;
         return false;
     }
     const std::string key = "local:" + file_path;

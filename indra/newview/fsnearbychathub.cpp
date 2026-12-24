@@ -108,8 +108,22 @@ void send_chat_from_viewer(std::string utf8_out_text, EChatType type, S32 channe
     // are handled locally and never broadcast to nearby chat or SL network.
     // Remote mobile chat (InRealmCompanionSlAdapter::sendChat) rejects leading '/' so
     // a phone user cannot invoke these local admin/viewer commands.
+    // Channel 0 "/inrealm" must also work before singleton creation (do not gate solely on instanceExists).
+    static auto is_inrealm_slash_cmd = [](const std::string& t) -> bool {
+        const std::size_t p = t.find_first_not_of(" \t");
+        if (p == std::string::npos || t.size() - p < 8) return false;
+        const char* want = "/inrealm";
+        for (int i = 0; i < 8; ++i)
+        {
+            char ch_c = t[p + i];
+            if (ch_c >= 'A' && ch_c <= 'Z') ch_c = static_cast<char>(ch_c - 'A' + 'a');
+            if (ch_c != want[i]) return false;
+        }
+        return true;
+    };
     if (type == CHAT_TYPE_NORMAL && (channel == 0 || channel == 88)
-        && hybridworld::inrealm::InRealmSlHostBridge::instanceExists()
+        && (hybridworld::inrealm::InRealmSlHostBridge::instanceExists()
+            || (channel == 0 && is_inrealm_slash_cmd(utf8_out_text)))
         && hybridworld::inrealm::InRealmSlHostBridge::instance().handleChatCommand(utf8_out_text, channel))
     {
         return;

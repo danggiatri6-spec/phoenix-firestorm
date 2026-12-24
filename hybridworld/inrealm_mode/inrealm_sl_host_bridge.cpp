@@ -1,5 +1,6 @@
 #include "llviewerprecompiledheaders.h"
 #include "inrealm_sl_host_bridge.h"
+#include "inrealm_asset_limits_policy.h"
 
 #include "llagent.h"
 #include "llavatarnamecache.h"
@@ -829,6 +830,34 @@ bool InRealmSlHostBridge::isLifecycleCurrent(uint64_t generation) const
     return initialized_ && lifecycle_generation_ == generation;
 }
 
+void InRealmSlHostBridge::ensureRuntimeInitialized()
+{
+    if (!gAgent.getID().notNull() || !gAgent.getRegion())
+    {
+        return;
+    }
+    const std::string live_api = gSavedSettings.getString("InRealmCloudApiBase");
+    const std::string live_token = gSavedSettings.getString("InRealmGatewayToken");
+    const std::string live_secret = gSavedSettings.getString("InRealmViewerSecret");
+
+    if (initialized_ && self_avatar_id_ == gAgent.getID())
+    {
+        if (live_api != cloud_api_base_ || live_token != gateway_token_ || live_secret != viewer_secret_)
+        {
+            cloud_api_base_ = live_api;
+            gateway_token_ = live_token;
+            viewer_secret_ = live_secret;
+            onAgentParcelChanged();
+        }
+        return;
+    }
+    if (initialized_)
+    {
+        shutdown();
+    }
+    initialize(live_api, live_token, gAgent.getID());
+}
+
 void InRealmSlHostBridge::initialize(
     const std::string& cloud_api_base,
     const std::string& gateway_token,
@@ -917,6 +946,8 @@ void InRealmSlHostBridge::shutdown()
     }
     controller_.terrainRenderer().clearAll();
     controller_.waterRenderer().clearAll();
+    // Reset mode to Standard SL and disable parcel filter (clears manual opt-out lock via parcel reset).
+    controller_.onParcelChanged("", -1, false, "");
 }
 
 void InRealmSlHostBridge::processPendingGpuDeletes()
@@ -1379,7 +1410,7 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
             if (hm_it != grants_by_path.end())
             {
                 std::vector<uint8_t> hm_bytes;
-                if (!InRealmAssetLoader::downloadAndVerifyGrant(hm_it->second, hm_bytes, out_error))
+                if (!InRealmAssetLoader::downloadAndVerifyGrant(hm_it->second, hm_bytes, out_error, policy::kMaxHeightmapPngBytes))
                 {
                     return false;
                 }
@@ -1397,7 +1428,7 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
                 if (sm_it != grants_by_path.end())
                 {
                     std::vector<uint8_t> sm_bytes;
-                    if (!InRealmAssetLoader::downloadAndVerifyGrant(sm_it->second, sm_bytes, out_error))
+                    if (!InRealmAssetLoader::downloadAndVerifyGrant(sm_it->second, sm_bytes, out_error, policy::kMaxSplatmapPngBytes))
                     {
                         return false;
                     }
@@ -1425,7 +1456,7 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
             if (w_it != grants_by_path.end())
             {
                 std::vector<uint8_t> w_bytes;
-                if (!InRealmAssetLoader::downloadAndVerifyGrant(w_it->second, w_bytes, out_error))
+                if (!InRealmAssetLoader::downloadAndVerifyGrant(w_it->second, w_bytes, out_error, policy::kMaxWaterJsonBytes))
                 {
                     return false;
                 }
@@ -1457,7 +1488,7 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
                     if (it == grants_by_path.end()) continue;
 
                     std::vector<uint8_t> glb_bytes;
-                    if (!InRealmAssetLoader::downloadAndVerifyGrant(it->second, glb_bytes, out_error))
+                    if (!InRealmAssetLoader::downloadAndVerifyGrant(it->second, glb_bytes, out_error, policy::kMaxGlbBytes))
                     {
                         return false;
                     }
@@ -1498,6 +1529,11 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
 bool InRealmSlHostBridge::shouldRenderObject(const LLViewerObject* obj) const
 {
     if (!obj || controller_.mode() != ViewerRenderMode::InRealmParcelMode)
+    {
+        return true;
+    }
+    // HUD is screen-space UI and must never disappear during parcel resolution.
+    if (obj->isHUDAttachment())
     {
         return true;
     }
@@ -1545,9 +1581,12 @@ bool InRealmSlHostBridge::shouldRenderObjectBoundsAgent(const LLVector3& min_age
 
     LLViewerRegion* region = gAgent.getRegion();
     LLParcel* agent_parcel = LLViewerParcelMgr::getInstance()->getAgentParcel();
-    if (!region || !agent_parcel)
+    const ParcelIsolationConfig& pcfg = controller_.parcelFilter().config();
+    if (!region || !agent_parcel ||
+        (pcfg.active_parcel_uuid.empty() && pcfg.active_parcel_local_id < 0))
     {
-        return true;
+        // Fail-closed in InRealmParcelMode until active parcel identity is resolved.
+        return false;
     }
 
     const LLVector3 rmin = region->getPosRegionFromAgent(min_agent);
@@ -2522,6 +2561,8 @@ bool InRealmSlHostBridge::handleChatCommand(const std::string& utf8_text, int32_
     {
         return false;
     }
+    // Ensure bridge runtime state is initialized for local commands even before first frame tick.
+    ensureRuntimeInitialized();
 
     // Local live water/sky/filter tuning commands (SILENT instant effect — no toast spam!)
     {
