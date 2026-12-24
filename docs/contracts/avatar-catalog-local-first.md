@@ -195,3 +195,25 @@ Before either call, resolve the UUID using `gInventory`, verify the category exi
 The first UI integration should be additive: preserve the current My Outfits default and all existing tabs/actions. A Catalog entry should not become a new SL inventory folder automatically; it is only a local metadata record linked to an existing folder. The exact XUI container/control design and panel lifecycle still need implementation and build validation.
 
 **Audit scope:** this is source inspection of the named files on `migration/inrealm-firestorm-7.2.5`; no C++ or XUI source was changed in this commit, and no build/runtime test is claimed.
+
+
+## 13. Local manifest implementation seam audit
+
+The target branch already provides reusable primitives for a JSON-backed local catalog:
+
+- `indra/llcommon/llsdjson.h/.cpp` exposes `LlsdFromJson(const boost::json::value&)` and `LlsdToJson(const LLSD&)`. The JSON schema can therefore be validated and represented as LLSD without introducing a new JSON library.
+- The viewer already uses `gDirUtilp->getExpandedFilename(LL_PATH_USER_SETTINGS, ...)` for user-owned settings paths. Catalog files belong under a dedicated viewer-managed subdirectory there, not in the install directory and not in the transient cache directory.
+- `indra/llcommon/llfile.h` provides UTF-8-aware file operations, including `LLFile::mkdir`, `LLFile::remove`, `LLFile::rename`, and `llifstream`/`llofstream`.
+- `LLInventoryModel` exposes `isInventoryUsable()`, `getCategory(UUID)`, and root-folder accessors. These are the appropriate model-level starting points for resolving a saved folder reference; no HTTP call to InRealm is needed.
+
+### Implementation constraints derived from those primitives
+
+1. Parse JSON with the repository's existing Boost.JSON dependency and convert through `LlsdFromJson`; serialize with `LlsdToJson` and Boost.JSON. Do not introduce another parser dependency.
+2. Validate every field and type after parsing. JSON parsing success alone does not make a manifest trustworthy. Enforce a bounded file size, bounded entry count, bounded string lengths, UUID syntax, supported schema version, and known thumbnail/origin enum values.
+3. Treat imported manifests as untrusted data. Never use manifest strings as filesystem paths, executable content, URLs to auto-open, or Viewer command URLs.
+4. Write to a sibling temporary file, flush/close it, then replace the destination while retaining a recoverable previous copy. `LLFile::rename` documents platform-specific replacement guarantees, so do not describe the operation as universally atomic.
+5. Keep account/grid binding explicit. A folder UUID must not be resolved until the current grid is known and the inventory model is usable.
+6. Store catalog metadata in user settings, but keep image cache entries disposable and rebuildable. Do not make the cache the source of truth for a card's installed status or thumbnail.
+7. The exact per-account directory key and migration policy must be selected from the viewer's established grid/account settings conventions before implementation; do not invent a new account identity scheme.
+
+**Audit scope:** this identifies existing reusable APIs from the target branch. It is not a completed manifest reader/writer, and no parser, persistence, UI, or runtime behavior has yet been implemented or tested.
