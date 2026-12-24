@@ -31,6 +31,10 @@ Streaming Gateway  (inrealm2back: /api/v1/stream/...)   one-shot watch link -> p
   `gdigrab` on Windows, optionally limited to a window title, `lavfi` for a
   synthetic self-test without a display).
 - VP8 software encoding via aiortc, ~real-time at the configured preset.
+- Optional live audio (`--audio lavfi|pulse|alsa|dshow`, Opus 48 kHz stereo via
+  aiortc): enabled with `--audio pulse` on Linux or `--audio dshow
+  --audio-device "<name>"` on Windows; `--audio lavfi` sends a 440 Hz self-test
+  tone. Off by default (`--audio none`).
 - `set_quality` from the watch page re-negotiates a fresh capture track at the
   requested Companion preset (`480p24` / `540p30` / `720p30`).
 - On exit or remote close/revoke it stops capture, closes peers and closes the
@@ -43,7 +47,8 @@ Streaming Gateway  (inrealm2back: /api/v1/stream/...)   one-shot watch link -> p
   (NVENC/QSV/AMF/VideoToolbox or Media Foundation) with software fallback is
   the next milestone for production performance and must keep the same
   signaling contract.
-- No audio track, no touch/control commands (Companion Bridge), no QR image
+- No audio device selection UI (device names are CLI arguments), no audio
+  level/echo control; no touch/control commands (Companion Bridge); no QR image
   rendering (the link text is printed), no adaptive bitrate beyond what
   aiortc's congestion control does, no embedded viewer-overlay compositing.
 - Windows/macOS capture paths are implemented as ffmpeg invocations
@@ -84,7 +89,8 @@ python inrealm_stream_sidecar.py --api-base http://127.0.0.1:8000 \
 
 Events are emitted as JSON lines on stdout: `ready` (with `watch_url`),
 `publisher_ready`, `watcher_connected`, `answer_applied`, `peer_state`,
-`ice_state`, `stats` (every 2 s: captured/encoded frames, bytes sent),
+`ice_state`, `stats` (every 2 s: captured/encoded frames, video bytes sent,
+`audio_frames_captured`/`audio_bytes_sent`/`audio_packets_sent`),
 `watcher_left`, `quality_changed`, `session_closed`, `summary`.
 
 The session quality preset caps what a watcher may request; audio, control and
@@ -112,3 +118,7 @@ decoded pixels through a 2D canvas (mean luma, non-black ratio, colour buckets)
 and writes `watch-screenshot.png` plus `playback-report.json`. On this
 change's validation VM it decoded 640x360 VP8 video from a live X11 capture and
 observed 654 encoded frames / ~1.06 MB sent over 60 s (~141 kbit/s) at 12 fps.
+With `--audio lavfi` the probe also reported a live remote audio track and the
+sidecar sent 439 video frames (721 KB) plus 1825 Opus audio frames (531 KB) to
+the headless Chrome page; the page keeps the element muted until the user taps
+Unmute.

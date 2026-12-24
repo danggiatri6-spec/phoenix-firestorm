@@ -27,6 +27,7 @@ import argparse
 import asyncio
 import json
 import os
+import fractions
 import platform
 import shutil
 import signal
@@ -69,6 +70,11 @@ PRESETS: dict[str, tuple[int, int, int]] = {
 
 MAX_MESSAGE_BYTES = 64 * 1024
 
+AUDIO_SAMPLE_RATE = 48000
+AUDIO_CHANNELS = 2
+AUDIO_SAMPLES_PER_FRAME = 960  # 20 ms at 48 kHz, as required by Opus/WebRTC
+AUDIO_BYTES_PER_FRAME = AUDIO_SAMPLES_PER_FRAME * AUDIO_CHANNELS * 2  # s16le
+
 
 class GatewayError(RuntimeError):
     pass
@@ -85,6 +91,47 @@ class CaptureSpec:
     y: int = 0
     window_title: str = ""
     ffmpeg: str = "ffmpeg"
+
+
+@dataclass
+class AudioSpec:
+    source: str  # lavfi | pulse | alsa | dshow
+    device: str = ""
+    ffmpeg: str = "ffmpeg"
+
+
+def build_audio_capture_command(spec: AudioSpec) -> list[str]:
+    """Build the ffmpeg command that emits 48 kHz stereo s16le PCM on stdout."""
+    common_out = ["-vn", "-sn", "-dn", "-ac", str(AUDIO_CHANNELS), "-ar", str(AUDIO_SAMPLE_RATE),
+                  "-f", "s16le", "pipe:1"]
+    if spec.source == "lavfi":
+        # Self-test tone; keeps audio path testable without any sound device.
+        return [
+            spec.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-re", "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate={AUDIO_SAMPLE_RATE}",
+            *common_out,
+        ]
+    if spec.source == "pulse":
+        return [
+            spec.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-f", "pulse", "-i", spec.device or "default",
+            *common_out,
+        ]
+    if spec.source == "alsa":
+        return [
+            spec.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-f", "alsa", "-i", spec.device or "default",
+            *common_out,
+        ]
+    if spec.source == "dshow":
+        if not spec.device:
+            raise ValueError("--audio dshow requires --audio-device \"audio=<name>\"")
+        return [
+            spec.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-f", "dshow", "-i", f"audio={spec.device}",
+            *common_out,
+        ]
+    raise ValueError(f"Unsupported audio source: {spec.source}")
 
 
 def resolve_preset(preset: str, size_override: str | None, fps_override: int | None) -> tuple[int, int, int]:
@@ -243,6 +290,92 @@ class ScreenCaptureTrack(MediaStreamTrack):
         super().stop()
 
 
+class AudioCaptureTrack(MediaStreamTrack):
+    """Paced 48 kHz stereo PCM track backed by an ffmpeg audio capture subprocess."""
+
+    kind = "audio"
+
+    def __init__(self, spec: AudioSpec):
+        super().__init__()
+        self.spec = spec
+        self.command = build_audio_capture_command(spec)
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._frame_index = 0
+        self._started_at = 0.0
+        self.frames_read = 0
+
+    def _start(self) -> None:
+        if self._proc is not None:
+            return
+        if shutil.which(self.spec.ffmpeg) is None:
+            raise RuntimeError(f"ffmpeg executable not found: {self.spec.ffmpeg}")
+        self._proc = subprocess.Popen(
+            self.command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=AUDIO_BYTES_PER_FRAME * 4,
+        )
+        self._started_at = time.monotonic()
+
+    def _read_frame(self) -> bytes | None:
+        proc = self._proc
+        if proc is None or proc.stdout is None:
+            return None
+        chunks: list[bytes] = []
+        remaining = AUDIO_BYTES_PER_FRAME
+        while remaining > 0:
+            chunk = proc.stdout.read(remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+        return data if len(data) == AUDIO_BYTES_PER_FRAME else None
+
+    async def recv(self) -> av.AudioFrame:
+        if self.readyState != "live":
+            raise MediaStreamError
+        self._start()
+        loop = asyncio.get_running_loop()
+        data = await loop.run_in_executor(None, self._read_frame)
+        if data is None:
+            self.stop()
+            raise MediaStreamError
+        frame = av.AudioFrame(format="s16", layout="stereo", samples=AUDIO_SAMPLES_PER_FRAME)
+        frame.sample_rate = AUDIO_SAMPLE_RATE
+        frame.planes[0].update(data)
+        frame.pts = self._frame_index * AUDIO_SAMPLES_PER_FRAME
+        frame.time_base = fractions.Fraction(1, AUDIO_SAMPLE_RATE)
+        self._frame_index += 1
+        self.frames_read += 1
+        target = self._started_at + self._frame_index * 0.02
+        delay = target - time.monotonic()
+        if delay > 0.001:
+            await asyncio.sleep(delay)
+        return frame
+
+    def stop(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            finally:
+                for stream in (proc.stdout, proc.stderr):
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+        super().stop()
+
+
 def _ice_server_objects(ice_servers: list[dict[str, Any]]) -> list[RTCIceServer]:
     servers: list[RTCIceServer] = []
     for entry in ice_servers or []:
@@ -270,9 +403,11 @@ def _prefer_vp8(pc: RTCPeerConnection) -> None:
     if not vp8:
         return
     try:
-        transceivers = pc.getTransceivers()
-        if transceivers:
-            transceivers[0].setCodecPreferences(vp8 + rtx)
+        for transceiver in pc.getTransceivers():
+            sender_track = getattr(transceiver.sender, "track", None)
+            if sender_track is not None and getattr(sender_track, "kind", "") == "video":
+                transceiver.setCodecPreferences(vp8 + rtx)
+                break
     except Exception:
         # Codec preference is an optimisation; negotiation still works without it.
         pass
@@ -286,6 +421,7 @@ class PeerSession:
         self.watcher_id = watcher_id
         self.pc: RTCPeerConnection | None = None
         self.track: ScreenCaptureTrack | None = None
+        self.audio_track: AudioCaptureTrack | None = None
         self.preset = sidecar.preset
         self.state = "new"
         self.stats_task: asyncio.Task | None = None
@@ -306,6 +442,13 @@ class PeerSession:
         track = self._build_track()
         self.track = track
         pc.addTrack(track)
+        if self.sidecar.audio_spec is not None:
+            try:
+                audio_track = AudioCaptureTrack(self.sidecar.audio_spec)
+                self.audio_track = audio_track
+                pc.addTrack(audio_track)
+            except Exception as exc:
+                self.sidecar.emit("audio_error", watcher_id=self.watcher_id, error=str(exc))
         _prefer_vp8(pc)
 
         @pc.on("connectionstatechange")
@@ -363,16 +506,23 @@ class PeerSession:
         summary: dict[str, Any] = {
             "watcher_id": self.watcher_id,
             "frames_captured": self.track.frames_read if self.track else 0,
+            "audio_frames_captured": self.audio_track.frames_read if self.audio_track else 0,
             "state": self.state,
             "bytes_sent": 0,
             "frames_encoded": 0,
             "packets_sent": 0,
+            "audio_bytes_sent": 0,
+            "audio_packets_sent": 0,
         }
         if self.pc is not None:
             try:
                 report = await self.pc.getStats()
                 for stat in report.values():
                     if getattr(stat, "type", None) == "outbound-rtp":
+                        if getattr(stat, "kind", "video") == "audio":
+                            summary["audio_bytes_sent"] = max(summary["audio_bytes_sent"], int(getattr(stat, "bytesSent", 0) or 0))
+                            summary["audio_packets_sent"] = max(summary["audio_packets_sent"], int(getattr(stat, "packetsSent", 0) or 0))
+                            continue
                         summary["bytes_sent"] = max(summary["bytes_sent"], int(getattr(stat, "bytesSent", 0) or 0))
                         summary["frames_encoded"] = max(summary["frames_encoded"], int(getattr(stat, "framesEncoded", 0) or 0))
                         summary["packets_sent"] = max(summary["packets_sent"], int(getattr(stat, "packetsSent", 0) or 0))
@@ -394,6 +544,9 @@ class PeerSession:
         track, self.track = self.track, None
         if track is not None:
             track.stop()
+        audio_track, self.audio_track = self.audio_track, None
+        if audio_track is not None:
+            audio_track.stop()
 
 
 class StreamSidecar:
@@ -415,6 +568,13 @@ class StreamSidecar:
             display=args.display or os.environ.get("DISPLAY", ":0"),
             x=args.x, y=args.y, window_title=args.window_title or "", ffmpeg=args.ffmpeg,
         )
+        self.audio_spec: AudioSpec | None = None
+        if args.audio != "none":
+            try:
+                self.audio_spec = AudioSpec(source=args.audio, device=args.audio_device or "", ffmpeg=args.ffmpeg)
+                build_audio_capture_command(self.audio_spec)  # validate early
+            except ValueError as exc:
+                raise SystemExit(f"error: {exc}") from exc
         self.api_base = args.api_base.rstrip("/")
         self._closed_remotely = False
 
@@ -576,6 +736,7 @@ class StreamSidecar:
                 ticket_expires_at=ticket["expires_at"], preset=self.preset,
                 capture={"source": self.capture.source, "width": self.capture.width,
                          "height": self.capture.height, "fps": self.capture.fps},
+                audio=None if self.audio_spec is None else {"source": self.audio_spec.source},
             )
             if self.args.ready_file:
                 with open(self.args.ready_file, "w", encoding="utf-8") as handle:
@@ -650,7 +811,7 @@ def _signaling_url(created: dict[str, Any], api_base: str) -> str:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="InRealm Mobile Web Stream Sidecar (video only)")
+    parser = argparse.ArgumentParser(description="InRealm Mobile Web Stream Sidecar (video, optional audio)")
     parser.add_argument("--api-base", default=os.environ.get("INREALM_API_BASE", "http://127.0.0.1:8000"))
     parser.add_argument("--owner-key", default=os.environ.get("INREALM_OWNER_API_KEY", ""))
     parser.add_argument("--preset", choices=sorted(PRESETS), default="480p24")
@@ -661,6 +822,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--x", type=int, default=0)
     parser.add_argument("--y", type=int, default=0)
     parser.add_argument("--window-title", default="", help="gdigrab: capture only the window with this title")
+    parser.add_argument("--audio", choices=["none", "lavfi", "pulse", "alsa", "dshow"], default="none",
+                        help="Optional audio capture source (lavfi is a self-test tone)")
+    parser.add_argument("--audio-device", default="", help="Device name for pulse/alsa/dshow audio capture")
     parser.add_argument("--ffmpeg", default=os.environ.get("INREALM_FFMPEG", "ffmpeg"))
     parser.add_argument("--max-watchers", type=int, default=1, choices=[1, 2, 3, 4])
     parser.add_argument("--duration", type=float, default=0.0, help="Auto close the session after N seconds")

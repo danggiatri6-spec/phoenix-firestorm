@@ -81,6 +81,57 @@ class FrameAssemblyTests(unittest.TestCase):
         track.stop()
 
 
+class AudioCaptureTests(unittest.TestCase):
+    def test_audio_commands_emit_48k_stereo_s16le(self) -> None:
+        lavfi = sidecar.build_audio_capture_command(sidecar.AudioSpec(source="lavfi"))
+        joined = " ".join(lavfi)
+        self.assertIn("sine=frequency=440:sample_rate=48000", joined)
+        self.assertIn("-ac 2", joined)
+        self.assertIn("-ar 48000", joined)
+        self.assertEqual(lavfi[-2:], ["s16le", "pipe:1"])
+        self.assertIn("pulse", sidecar.build_audio_capture_command(sidecar.AudioSpec(source="pulse")))
+        alsa = sidecar.build_audio_capture_command(sidecar.AudioSpec(source="alsa", device="hw:1,0"))
+        self.assertIn("hw:1,0", alsa)
+        dshow = sidecar.build_audio_capture_command(sidecar.AudioSpec(source="dshow", device="Stereo Mix"))
+        self.assertIn("audio=Stereo Mix", dshow)
+        with self.assertRaises(ValueError):
+            sidecar.build_audio_capture_command(sidecar.AudioSpec(source="dshow"))
+        with self.assertRaises(ValueError):
+            sidecar.build_audio_capture_command(sidecar.AudioSpec(source="wasapi"))
+
+    def test_audio_track_reads_20ms_frames_from_lavfi(self) -> None:
+        import asyncio
+        import shutil
+
+        if shutil.which("ffmpeg") is None:
+            self.skipTest("ffmpeg not installed")
+        track = sidecar.AudioCaptureTrack(sidecar.AudioSpec(source="lavfi"))
+
+        async def read_two() -> list[object]:
+            try:
+                first = await track.recv()
+                second = await track.recv()
+                return [first, second]
+            finally:
+                track.stop()
+
+        frames = asyncio.run(read_two())
+        self.assertEqual(frames[0].sample_rate, 48000)
+        self.assertEqual(frames[0].samples, 960)
+        self.assertEqual(frames[0].format.name, "s16")
+        self.assertEqual(frames[0].layout.name, "stereo")
+        self.assertEqual(frames[1].pts, 960)
+        self.assertGreater(track.frames_read, 0)
+
+    def test_parse_args_audio_defaults_and_validation(self) -> None:
+        parsed = sidecar.parse_args(["--owner-key", "k"])
+        self.assertEqual(parsed.audio, "none")
+        parsed = sidecar.parse_args(["--owner-key", "k", "--audio", "lavfi"])
+        self.assertEqual(parsed.audio, "lavfi")
+        with self.assertRaises(SystemExit):
+            sidecar.parse_args(["--owner-key", "k", "--audio", "wasapi"])
+
+
 class GatewayHelperTests(unittest.TestCase):
     def test_signaling_url_maps_http_schemes(self) -> None:
         created = {"id": "ss_abc"}

@@ -17,12 +17,13 @@ This document tracks the Viewer-side foundation separately from a working remote
   - External Sidecar `hybridworld/companion/sidecar/inrealm_stream_sidecar.py`: ffmpeg capture (`x11`/`gdigrab`/`lavfi`) -> aiortc VP8 -> WebRTC, publisher signaling client, session creation and one-shot watch ticket issuing. See its `README.md`.
   - Gateway contract `docs/contracts/mobile-web-stream-gateway-v1.md` (implemented in `inrealm2back`; phone player in `inrealm2front/web/watch/`).
   - `set_quality` re-negotiation of the capture preset from the watch page.
+  - Optional Opus audio track (`--audio lavfi|pulse|alsa|dshow`), 48 kHz stereo, tested end-to-end in headless Chrome with `--audio lavfi`; real microphone/system-audio capture not yet verified.
   - `inrealm_companion_bridge.cpp` `pushPickResult` now passes `boost::json::string_view` so it compiles with Boost.JSON 1.75-1.83 headers.
   - Standalone Linux harness `tests/companion_standalone/run.sh` compiles and runs `tests/test_companion_interface.cpp` with an SL-adapter stub; it passed with g++ 11 / C++17 and Boost.JSON 1.83 headers (system Boost 1.74 lacks Boost.JSON).
 
 ## Not yet production-ready
 
-- No WebRTC transport inside the Viewer (by design), no Companion activation floater/action, no touch-control commands (Companion Bridge is not yet carried over the stream), no audio, no QR code, no public TURN deployment. The Sidecar currently uses **software VP8 only**; hardware encoding (NVENC/QSV/AMF/Media Foundation) is not implemented.
+- No WebRTC transport inside the Viewer (by design), no Companion activation floater/action, no touch-control commands (Companion Bridge is not yet carried over the stream), no audio device picker, no QR code, no public TURN deployment. The Sidecar currently uses **software VP8 only**; hardware encoding (NVENC/QSV/AMF/Media Foundation) is not implemented.
 - No Companion activation floater/action is wired to switch control mode and start a transport.
 - Clean Feed has a transactional controller and expanded snapshot schema, but no concrete Firestorm host adapter persists/restores native window geometry, fullscreen state, UI visibility, floater visibility, render quality, or frame-rate settings.
 - Quality presets have no native render/window implementation.

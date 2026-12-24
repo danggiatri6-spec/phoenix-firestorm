@@ -52,6 +52,8 @@ PROBE_JS = r"""
   } catch (e) { pixels = { error: String(e) }; }
   return {
     srcObject: !!v.srcObject,
+    audioTracks: v.srcObject && v.srcObject.getAudioTracks ? v.srcObject.getAudioTracks().map(t => ({ kind: t.kind, muted: t.muted, enabled: t.enabled, readyState: t.readyState })) : [],
+    videoTracks: v.srcObject && v.srcObject.getVideoTracks ? v.srcObject.getVideoTracks().length : 0,
     videoWidth: v.videoWidth, videoHeight: v.videoHeight,
     currentTime: +v.currentTime.toFixed(3), readyState: v.readyState,
     paused: v.paused, muted: v.muted,
@@ -142,6 +144,7 @@ def main() -> int:
         "samples": samples,
         "best": best,
         "video_decoded": bool(best and best.get("videoWidth", 0) > 0 and (best.get("totalVideoFrames") or 0) > 0),
+        "audio_track_received": bool(best and len(best.get("audioTracks") or []) > 0),
     }
     (out_dir / "playback-report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
@@ -150,7 +153,8 @@ def main() -> int:
 
     # Leave the page so the sidecar sees watcher_left, but keep the target for inspection.
     summary = {k: best.get(k) for k in ("videoWidth", "videoHeight", "currentTime", "totalVideoFrames",
-                                         "droppedVideoFrames", "liveText", "statusTitle", "pixels")} if best else None
+                                         "droppedVideoFrames", "muted", "liveText", "statusTitle", "pixels",
+                                         "audioTracks", "videoTracks")} if best else None
     print(json.dumps({"video_decoded": report["video_decoded"], "best": summary, "samples": len(samples)}, indent=2))
     return 0 if report["video_decoded"] else 1
 
