@@ -244,6 +244,7 @@ set(viewer_SOURCE_FILES
     llappcorehttp.cpp
     llappearancelistener.cpp
     llappearancemgr.cpp
+    llavatarcatalogstorage.cpp
     llpanelavatarcatalog.cpp
     llappviewer.cpp
     llappviewerlistener.cpp
