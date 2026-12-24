@@ -63,7 +63,15 @@ def main():
     assert "out_water = tmp;" in wj and "isFiniteInRange" in wj
 
     sb = (ROOT / "hybridworld/inrealm_mode/inrealm_scene_builder.cpp").read_text()
-    assert sb.count("validateLoadedGlbModel(model") == 2  # cloud + local loaders
+    assert sb.count("validateLoadedGlbModel(model") == 2  # cloud + bounded local helper
+    assert "static bool validateLoadedGlbModel(" in sb
+    bounded = extract_body(sb, "static bool loadLocalGlbBounded(")
+    assert "std::filesystem::file_size" in bounded
+    assert bounded.find("kMaxGlbBytes") < bounded.find("LoadBinaryFromFile")
+    assert "validateLoadedGlbModel(model" in bounded
+    assert sb.count("loadLocalGlbBounded(file_path, model, out_error)") == 2  # addLocalGlb + attachGlbToSelected
+    assert "LoadBinaryFromFile" not in extract_body(sb, "int InRealmSceneBuilder::addLocalGlb(")
+    assert "LoadBinaryFromFile" not in extract_body(sb, "bool InRealmSceneBuilder::attachGlbToSelected(")
 
     print("InRealm lifecycle/pipeline/asset source guards OK")
 

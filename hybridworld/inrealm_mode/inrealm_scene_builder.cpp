@@ -16,6 +16,7 @@
 #include <boost/json.hpp>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -62,7 +63,7 @@ struct GlbRenderState {
     std::unordered_map<std::string, GlbModelGpu> gpu_models;
 };
 
-bool validateLoadedGlbModel(const tinygltf::Model& model, std::size_t glb_size, std::string& out_error)
+static bool validateLoadedGlbModel(const tinygltf::Model& model, std::size_t glb_size, std::string& out_error)
 {
     std::uint64_t primitive_count = 0;
     std::uint64_t position_vertices = 0;
@@ -89,6 +90,38 @@ bool validateLoadedGlbModel(const tinygltf::Model& model, std::size_t glb_size, 
     }
     return hybridworld::inrealm::policy::validateGlbModelLimits(
         glb_size, model.nodes.size(), model.meshes.size(), primitive_count, position_vertices, image_dims, out_error);
+}
+
+// Single bounded local-GLB entry used by every local import path: reject
+// oversized files before parsing, then enforce node/vertex/texture limits
+// so a malformed or hostile GLB cannot exhaust memory or GPU texture budget.
+static bool loadLocalGlbBounded(const std::string& file_path, tinygltf::Model& model, std::string& out_error)
+{
+    std::error_code fs_ec;
+    const auto fs_size = std::filesystem::file_size(file_path, fs_ec);
+    if (fs_ec)
+    {
+        out_error = "Local GLB rejected: cannot read file size (" + fs_ec.message() + ")";
+        return false;
+    }
+    if (fs_size > static_cast<std::uintmax_t>(hybridworld::inrealm::policy::kMaxGlbBytes))
+    {
+        out_error = "Local GLB rejected: file exceeds 128 MiB limit";
+        return false;
+    }
+    tinygltf::TinyGLTF loader;
+    std::string err, warn;
+    if (!loader.LoadBinaryFromFile(&model, &err, &warn, file_path))
+    {
+        out_error = "Failed to load GLB: " + err;
+        return false;
+    }
+    if (!validateLoadedGlbModel(model, static_cast<std::size_t>(fs_size), out_error))
+    {
+        out_error = "Local GLB limits rejected: " + out_error;
+        return false;
+    }
+    return true;
 }
 
 GlbRenderState& glbState() {
@@ -562,11 +595,8 @@ void InRealmSceneBuilder::clearCloudModels() {
 }
 
 int InRealmSceneBuilder::addLocalGlb(const std::string& file_path, const std::array<float, 3>& world_pos, std::string& out_error) {
-    tinygltf::TinyGLTF loader;
     tinygltf::Model model;
-    std::string err, warn;
-    if (!loader.LoadBinaryFromFile(&model, &err, &warn, file_path)) {
-        out_error = "Failed to load GLB: " + err;
+    if (!loadLocalGlbBounded(file_path, model, out_error)) {
         return -1;
     }
 
@@ -612,24 +642,8 @@ int InRealmSceneBuilder::addPlaceholder(const std::string& kind, const std::arra
 }
 
 bool InRealmSceneBuilder::attachGlbToSelected(const std::string& file_path, std::string& out_error) {
-    std::error_code fs_ec;
-    const auto fs_size = std::filesystem::file_size(file_path, fs_ec);
-    if (!fs_ec && !policy::validateDownloadSize(static_cast<std::size_t>(fs_size), policy::kMaxGlbBytes, out_error))
-    {
-        out_error = "Local GLB rejected: " + out_error;
-        return false;
-    }
-    tinygltf::TinyGLTF loader;
     tinygltf::Model model;
-    std::string err, warn;
-    if (!loader.LoadBinaryFromFile(&model, &err, &warn, file_path)) {
-        out_error = "Failed to load GLB: " + err;
-        return false;
-    }
-    const std::size_t loaded_glb_bytes = fs_ec ? policy::kMaxGlbBytes : static_cast<std::size_t>(fs_size);
-    if (!validateLoadedGlbModel(model, loaded_glb_bytes, out_error))
-    {
-        out_error = "Local GLB limits rejected: " + out_error;
+    if (!loadLocalGlbBounded(file_path, model, out_error)) {
         return false;
     }
     const std::string key = "local:" + file_path;
