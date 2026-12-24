@@ -23,6 +23,15 @@ int main()
     assert(type == "move");
     assert(parsed == payload);
     assert(!InRealmCompanionBridge::parseMessage("{broken", type, parsed));
+    assert(!InRealmCompanionBridge::parseMessage(std::string(16 * 1024 + 1, ' '), type, parsed));
+    assert(!bridge.handleIncomingJson(InRealmCompanionBridge::serializeMessage(
+        "camera", {{"delta_yaw", 1000000}, {"delta_pitch", 0},
+            {"delta_zoom", 0}, {"toggle_mouselook", false}})));
+    assert(!bridge.handleIncomingJson(InRealmCompanionBridge::serializeMessage(
+        "unknown_command", boost::json::object{})));
+    assert(!bridge.handleIncomingJson(InRealmCompanionBridge::serializeMessage(
+        "send_chat", {{"channel", "local"}, {"target_id", ""},
+            {"text", std::string(1025, 'x')}})));
     assert(!bridge.handleIncomingJson(InRealmCompanionBridge::serializeMessage(
         "move", {{"x", 9}, {"y", 0}, {"run", false}, {"fly", false}, {"stand_up", false}})));
 
