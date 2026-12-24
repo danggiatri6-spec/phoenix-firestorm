@@ -18,11 +18,13 @@ The target branch already has the native Appearance side panel and Outfit Galler
 - `indra/newview/lloutfitgallery.cpp/.h`
 - `indra/newview/llpaneloutfitsinventory.cpp/.h`
 
-Do not add a second top-level Avatar toolbar button or a parallel outfit gallery. Extend the existing Avatar/Appearance surface with a Catalog view or tab while retaining My Outfits, Wearing, edit appearance and native gallery behavior.
+Do not add a second top-level Avatar toolbar button or a parallel outfit gallery. The target branch's `panel_outfits_inventory.xml` currently declares three tabs: `outfit_gallery_tab` (Outfit Gallery), `outfitslist_tab` (Outfits), and `cof_tab` (Wearing). Add Catalog as a fourth tab in this existing `appearance_tabs` container. Keep the current Avatar/Appearance toolbar entry and all three native tabs unchanged.
 
 The Catalog is a separate view from My Outfits:
 - **My Outfits** remains the authoritative browser for native `FT_OUTFIT` folders.
 - **Catalog** is a curated/local index of looks, which may include local metadata and cover art, and resolves each installed entry to a native inventory folder before enabling Wear.
+
+The concrete integration points are `indra/newview/skins/default/xui/en/panel_outfits_inventory.xml` (new tab declaration) and `LLPanelOutfitsInventory::initTabPanels()` / `onTabChange()` in `llpaneloutfitsinventory.cpp` (panel registration and tab activation). The current `LLPanelOutfitsInventory::updateListCommands()` and `onWearButtonClick()` assume only the existing outfit list/gallery tabs; Catalog-specific actions should live inside the Catalog panel rather than accidentally inheriting trash/save/wear toolbar actions. `LLSidepanelAppearance` already opens the native inventory panel and should not be replaced.
 
 No new webview is required. Prefer native LLPanel/LLFloater controls and direct C++ calls into the existing appearance manager. Do not expose a generic browser-to-viewer command bridge for catalog actions.
 
@@ -140,4 +142,4 @@ Do not add an ambiguous single “Delete” action.
 
 ## 10. Implementation status
 
-This commit records the architecture and acceptance contract only. It does not claim that the Catalog panel, package importer, local persistence, binding UI or native wear callbacks have been implemented or built. The next implementation step is to add the Catalog view to the existing Appearance panel and a small local manifest/index service, then wire the verified inventory-folder binding to the native appearance manager.
+This commit records the architecture and acceptance contract only. It does not claim that the Catalog panel, package importer, local persistence, binding UI or native wear callbacks have been implemented or built. The next implementation step is to add a native Catalog panel class and its XUI resource, register it as the fourth `appearance_tabs` page, then add a local manifest/index service and wire verified inventory-folder bindings to the native appearance manager. Keep the shared search/gear/sort/trash controls hidden or disabled when Catalog is active unless a Catalog-specific handler is deliberately implemented.
