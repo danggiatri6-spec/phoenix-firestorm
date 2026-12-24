@@ -4343,7 +4343,7 @@ bool enable_gltf_upload()
 bool enable_terrain_local_paintmap()
 {
     static LLCachedControl<bool> can_use_shaders(gSavedSettings, "RenderCanUseTerrainBakeShaders", true);
-    return can_use_shaders;
+    return gSavedSettings.getBOOL("InRealmCreatorMode") && can_use_shaders;
 }
 
 class LLSelfRemoveAllAttachments : public view_listener_t
