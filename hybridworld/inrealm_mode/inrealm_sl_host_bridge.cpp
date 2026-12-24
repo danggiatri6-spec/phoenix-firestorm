@@ -2090,12 +2090,15 @@ void InRealmSlHostBridge::renderWorldPass(double elapsed_seconds, const LLVector
     flushPendingSystemTips();
     const bool active = (controller_.mode() == ViewerRenderMode::InRealmParcelMode);
     updateFloorStreamAudio(elapsed_seconds, active);
-    std::array<float, 3> cam{camera_pos_agent.mV[VX], camera_pos_agent.mV[VY], camera_pos_agent.mV[VZ]};
+
+    // Standard SL mode must not render cached InRealm scene geometry. Keeping this
+    // guard here also prevents stale parcel content from appearing after a manual exit.
     if (!active)
     {
-        scene_builder_.renderAll(cam);
         return;
     }
+
+    std::array<float, 3> cam{camera_pos_agent.mV[VX], camera_pos_agent.mV[VY], camera_pos_agent.mV[VZ]};
     renderSkyPass(elapsed_seconds, camera_pos_agent);
     controller_.terrainRenderer().renderAllLayers(cam);
     scene_builder_.renderAll(cam);
