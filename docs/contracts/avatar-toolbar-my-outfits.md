@@ -28,7 +28,7 @@ The saved set must be treated as one complete look in the UI: one card, one prev
 
 Do not silently downgrade a full-look Outfit into a clothing-only set. If a native SL inventory type or runtime state cannot be captured/restored by the standard outfit mechanism, explicitly identify it as unsupported or separately managed before saving, and document whether it is excluded from the restore operation.
 
-**Animation/AO clarification:** AO configuration, animation overrides, gestures, expression settings and viewer-only controls are not automatically assumed to be part of the native SL Outfit folder. If the product later offers a “Complete Look + Behavior” preset, it must label those additional settings separately and preserve the distinction between native SL inventory outfit contents and viewer-local preferences.
+**Gesture/AO clarification:** The official Viewer source explicitly includes `AT_GESTURE` items in the Current Outfit Folder (COF), and its native save operation copies those gesture links into the saved Outfit. Therefore gestures that are in COF are part of the native saved Outfit and must not be excluded by our implementation. Attachments are also included as `AT_OBJECT` links when present in COF; an AO/HUD implemented as a worn attachment is therefore represented as an attachment item. Viewer-local animation state, expression settings and viewer-only controls are not automatically part of the native Outfit. The exact persistence of attachment point/offset and AO runtime configuration must be verified separately before promising exact restoration.
 
 ## Reuse the official Viewer Outfit Gallery implementation
 
@@ -39,11 +39,41 @@ Implementation direction:
 - Audit Firestorm 7.2.5 for the existing My Outfits / Outfit Gallery floater, thumbnail picker, snapshot capture and inventory folder-image calls.
 - Preserve and reuse those native SL outfit-gallery paths wherever possible.
 - If the Firestorm fork is missing or behind the current official Viewer implementation, port the corresponding Linden Lab Viewer implementation and its required protocol/capability support; do not replace it with InRealm cloud storage or a custom UUID sidecar.
-- Keep **Avatar Welcome Pack** conceptually separate: it is a curated starter-avatar catalog/library. It can provide complete starter looks and pre-styled combinations, while **My Outfits** saves, previews and restores the resident's own complete looks.
+- Keep **Avatar Welcome Pack** conceptually separate from My Outfits. In the official Viewer source, `LLFloaterAvatarWelcomePack` is a thin `LLMediaCtrl` web-view container: it reads the `AvatarWelcomePack` URL setting (or an OpenSim login-provided URL in Firestorm) and navigates to an externally hosted web app. It is not the native outfit persistence/gallery implementation. The Welcome Pack web app may present curated starter looks, while **My Outfits** is the native SL Inventory system that saves, previews and restores the resident's own looks.
 - My Outfits must support complete looks spanning body parts, shape, skin, hair, clothing, shoes and attachments. The Welcome Pack's sample outfits are examples/templates, not the definition or limit of an Outfit.
 - Maintain the native operations **Wear - Replace Current Outfit** and **Wear - Add to Current Outfit** with their existing SL semantics.
 
 Official behavior reference: Linden Lab's “Saving your avatar's appearance with outfits” knowledge-base article describes complete avatar appearance, link-based outfit contents, Outfit Gallery thumbnails, snapshot capture, local image upload, inventory texture selection, and replace/add operations.
+
+## Source audit: official Viewer and Firestorm 7.2.5
+
+Audited against Linden Lab's `secondlife/viewer` source at commit `768bd273fa740761caa658319ad779e7519f8dd7`, and this Firestorm target branch.
+
+### Native Outfit save/restore path
+
+- `LLAppearanceMgr::makeNewOutfitLinks()` creates a native `FT_OUTFIT` folder under `FT_MY_OUTFITS`.
+- `onOutfitFolderCreated()` updates clothing ordering, then `onOutfitFolderCreatedAndClothingOrdered()` calls `slamCategoryLinks(getCOF(), folder_id, false, ...)`.
+- `slamCategoryLinks()` iterates the Current Outfit Folder's direct inventory links and recreates links in the new Outfit folder. It does not copy the wearable asset payloads.
+- The native `updateCOF()` path explicitly collects four asset classes: `AT_BODYPART`, `AT_CLOTHING`, `AT_OBJECT`, and `AT_GESTURE`. Thus shape/skin/hair/eyes/body parts, clothing layers, object attachments/HUDs, and gestures represented in COF are included in the native Outfit save.
+- `replaceCurrentOutfit()` delegates to `wearInventoryCategory(..., false, false)`; Gallery Wear/Replace therefore uses the native appearance pipeline.
+
+### Native Outfit Gallery and folder thumbnail path
+
+- `LLOutfitGallery` builds cards from native outfit folders and reads the folder's `getThumbnailUUID()` for its image.
+- `LLFloaterChangeItemThumbnail` supports local image upload, avatar snapshot capture, selecting an existing inventory texture, clipboard copy/paste, and clearing the thumbnail.
+- `LLFloaterSimpleSnapshot::uploadThumbnail()` uploads through the `InventoryThumbnailUpload` capability, passing `category_id` for a folder. On success, the returned asset UUID is stored as the folder's thumbnail metadata. This is not the ordinary paid texture-upload path.
+- The same core files and functions exist in the Firestorm target branch, so this feature family is already present; do not port a second implementation over it.
+
+### Avatar Welcome Pack is a different subsystem
+
+- Official `llfloateravatarwelcomepack.cpp` creates an `LLMediaCtrl`, reads the `AvatarWelcomePack` setting, and navigates to the configured web URL.
+- Official default URL points to Linden Lab-hosted web components. The startup code only opens the floater on first login/install.
+- Firestorm retains this web-view architecture and additionally supports an OpenSim login-provided avatar-picker URL.
+- Therefore the Welcome Pack's catalog/picker UI is web-delivered; the Viewer source is only the web container and launch integration. It is not the implementation of native My Outfits.
+
+### Remaining verification before claiming exact restoration
+
+The source audit confirms which inventory item classes are captured. It does not yet prove that every attachment's exact attachment point/offset or every AO's runtime configuration is serialized and restored identically. Verify those paths separately; do not advertise exact AO/attachment runtime restoration until tested.
 
 ## Save the current look as an outfit
 
