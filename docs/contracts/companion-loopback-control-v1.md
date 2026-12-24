@@ -35,3 +35,8 @@ Scope: Sidecar (external Python process) <-> Firestorm Viewer Companion Bridge o
 ## Shutdown order
 
 Viewer `/inrealm remote off` (or clean feed exit): set `DesktopLocal` control mode FIRST, then `stopTransport()` and restore Null transport. Sidecar exit: stop loopback HTTP server, remove discovery file (only if token matches), then close Gateway session (and revoke view credentials unless session already ended remotely).
+
+## Local graceful shutdown (`POST /shutdown`)
+
+- Header `X-InRealm-Companion-Token` required (401 otherwise). All loopback endpoints (`/poll`, `/events`, `/shutdown`) reject requests carrying `Origin` or `Sec-Fetch-Site` headers with HTTP 403 so browser pages on the PC cannot drive them via CSRF.
+- Response `200 {"ok": true, "stopping": true}`: Sidecar schedules `stop_event.set()` on the next event-loop turn (after the response flushes), running the exact same graceful shutdown path as SIGINT/SIGTERM (close session on Gateway, stop capture/FFmpeg, remove discovery file). Returns 503 if shutdown callback not configured.

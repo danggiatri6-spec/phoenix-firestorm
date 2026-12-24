@@ -632,6 +632,10 @@ async def _companion_auth_middleware(request: web.Request, handler: Any) -> web.
     bridge: CompanionLoopbackBridge = request.app["bridge"]
     if not bridge._authorized(request):
         return web.json_response({"error": "unauthorized"}, status=401)
+    # Browser-originated HTTP requests carry Origin or Sec-Fetch-Site. Viewer C++
+    # (LLCore HTTP) sends neither, so reject them to block local web CSRF attempts.
+    if "Origin" in request.headers or "Sec-Fetch-Site" in request.headers:
+        return web.json_response({"error": "browser_origin_forbidden"}, status=403)
     return await handler(request)
 
 
@@ -653,8 +657,10 @@ class CompanionLoopbackBridge:
         forward_event: Any = None,
         discovery_file: str | None = None,
         queue_max: int = COMPANION_QUEUE_MAX,
+        stop_callback: Any = None,
     ) -> None:
         self.requested_port = port
+        self._stop_callback = stop_callback
         self.token = token
         self.session_id = session_id
         self._forward_event = forward_event
@@ -668,6 +674,7 @@ class CompanionLoopbackBridge:
         self._last_control_watcher: tuple[str, float] | None = None
         self._forwarded_events = 0
         self._dropped_events = 0
+        self._shutdown_requests = 0
         self.discovery_path = discovery_file or os.path.join(
             tempfile.gettempdir(), f"inrealm-companion-{os.getpid()}.json"
         )
@@ -732,11 +739,21 @@ class CompanionLoopbackBridge:
             return web.json_response({"ok": True})
         return web.json_response({"ok": False, "error": "gateway_unavailable"}, status=503)
 
+    async def _handle_shutdown(self, request: web.Request) -> web.Response:
+        if self._stop_callback is None:
+            return web.json_response({"ok": False, "error": "shutdown_not_configured"}, status=503)
+        # Respond 200 first, then run stop_event.set() on the next loop turn so the
+        # HTTP response flushes before main run() begins graceful session close.
+        asyncio.get_running_loop().call_soon(self._stop_callback)
+        self._shutdown_requests += 1
+        return web.json_response({"ok": True, "stopping": True})
+
     async def start(self) -> None:
         app = web.Application(client_max_size=32 * 1024, middlewares=[_companion_auth_middleware])
         app["bridge"] = self
         app.router.add_get("/poll", self._handle_poll)
         app.router.add_post("/events", self._handle_event_post)
+        app.router.add_post("/shutdown", self._handle_shutdown)
         self._runner = web.AppRunner(app)
         await self._runner.setup()
         # Bind strictly to IPv4 loopback; never 0.0.0.0 or a LAN address.
@@ -1063,6 +1080,7 @@ class StreamSidecar:
                     port=self.args.companion_port, token=token, session_id=self.session_id,
                     forward_event=self._forward_companion_event,
                     discovery_file=self.args.companion_discovery_file,
+                    stop_callback=self.stop_event.set,
                 )
                 try:
                     await self.loopback.start()
