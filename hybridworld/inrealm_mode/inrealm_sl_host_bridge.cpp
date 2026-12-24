@@ -2082,6 +2082,8 @@ void renderWeatherParticles(double elapsed_seconds, const LLVector3& camera_pos_
 
 void InRealmSlHostBridge::renderWorldPass(double elapsed_seconds, const LLVector3& camera_pos_agent)
 {
+    // Drain terrain GPU objects retired by parcel callbacks even in Standard SL mode.
+    controller_.terrainRenderer().processPendingGpuDeletes();
     flushPendingSystemTips();
     const bool active = (controller_.mode() == ViewerRenderMode::InRealmParcelMode);
     updateFloorStreamAudio(elapsed_seconds, active);
