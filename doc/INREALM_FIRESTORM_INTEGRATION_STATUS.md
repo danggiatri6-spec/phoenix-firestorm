@@ -131,3 +131,11 @@ The next safe step is to compile this branch in a Firestorm build environment, r
 - This defers the Build floater UI and its panel construction; it does not claim to unload shared viewer libraries or remove all Creator code from the executable.
 - Code commits: `d09c1a32a99f352da8474376ba8b812aedc3a2ef`, `c08621d485aaaebddb7b083233abf7e85dc9277e`, and `ccad5ebe3abafb2c4a8e36ff0d40af8b2701df3e`.
 - Validation: inspected the registration, instance-construction, startup, and Build-entry paths. No Firestorm compile or runtime test was run; direct Build entry paths and global-pointer assumptions still require runtime validation.
+
+### Player login floater-restore filter
+
+- Found a second path that could undo the lazy-creation benefit: after login, `LLFloaterReg::showInitialVisibleInstances()` walks every registered floater and recreates any window whose persistent visibility control was left true in the previous session.
+- Before that generic restore pass, Player mode now clears the persisted visibility flags for the Creator-only Build, Build Options, Bulk Upload, GLTF Asset Editor, Material Editor, Live Material Editor, Script Colors, Model Upload, and Script Upload floaters.
+- Creator mode retains the normal saved-window restoration behavior. This does not globally alter floater registration or interfere with Player-facing windows such as outfit, animation playback, environment, chat, or media UI.
+- Commit: `260a6f37b3efc4b394e0b9825877bab7c1d75344`.
+- Validation: inspected the login restore call site, visibility-control naming/registration, and the exact source diff. No Firestorm compile or runtime test was run.
