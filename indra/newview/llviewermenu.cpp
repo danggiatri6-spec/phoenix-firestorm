@@ -1636,6 +1636,9 @@ class LLAdvancedRebuildTerrain : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return true;
+
         gPipeline.rebuildTerrain();
         return true;
     }
@@ -1645,6 +1648,9 @@ class LLAdvancedTerrainCreateLocalPaintMap : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return true;
+
         LLViewerRegion* region = gAgent.getRegion();
         if (!region)
         {
@@ -1675,6 +1681,9 @@ class LLAdvancedTerrainDeleteLocalPaintMap : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return true;
+
         // This calls gLocalTerrainMaterials.setPaintType
         gSavedSettings.setBOOL("LocalTerrainPaintEnabled", false);
         gLocalTerrainMaterials.setPaintMap(nullptr);
