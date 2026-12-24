@@ -374,6 +374,13 @@ void LLToolMgr::toggleBuildMode(const LLSD& sdname)
 //  if (build_visible)
 //  {
 // [RLVa:KB] - Checked: RLVa-2.1.0
+    if (!gFloaterTools)
+    {
+        // Player mode does not create the Build floater at startup.
+        // Instantiate it only when Creator mode explicitly enters Build.
+        LLFloaterReg::getInstance("build");
+    }
+
     if (gFloaterTools)
     {
         if (gFloaterTools->isShown())
