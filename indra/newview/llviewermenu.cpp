@@ -4293,6 +4293,11 @@ bool enable_os_exception()
 
 bool enable_gltf()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return false;
+    }
+
     static LLCachedControl<bool> enablegltf(gSavedSettings, "GLTFEnabled", false);
     static LLCachedControl<bool> can_use(gSavedSettings, "RenderCanUseGLTFPBROpaqueShaders", true);
 
