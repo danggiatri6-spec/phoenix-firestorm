@@ -81,6 +81,8 @@ Streaming Gateway  (inrealm2back: /api/v1/stream/...)   one-shot watch link -> p
 ```bash
 python -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
+# Dev / E2E extras (Chrome CDP probe):
+# pip install -r requirements-dev.txt
 
 # Linux/X11 (Firestorm on the same desktop), owner key from the environment:
 INREALM_OWNER_API_KEY=... python inrealm_stream_sidecar.py \
@@ -156,3 +158,17 @@ With `--audio lavfi` the probe also reported a live remote audio track and the
 sidecar sent 439 video frames (721 KB) plus 1825 Opus audio frames (531 KB) to
 the headless Chrome page; the page keeps the element muted until the user taps
 Unmute.
+
+## Preflight & Viewer packaging (InRealm)
+
+- `python inrealm_stream_sidecar.py --check-deps` prints one JSON line
+  (`{"ok":true,"missing":[],"python":"...","ffmpeg":"..."}`) and exits `0` when
+  `aiohttp`, `av`, `aiortc` and `ffmpeg` are all importable/present, or exit code `2`
+  with `ok:false` otherwise. It never creates a session or opens any socket.
+- The Firestorm Viewer `migration/inrealm-firestorm-7.2.5` branch integrates this
+  Sidecar directly (process lifecycle, loopback control, Clean Feed). `viewer_manifest.py`
+  packages this folder into `<Viewer install>/sidecar/`, and `InRealmSidecarHost`
+  prefers `<Viewer install>/sidecar/inrealm-stream-sidecar(.exe)` (PyInstaller frozen
+  build, no system Python required) or `inrealm_stream_sidecar.py` in that folder.
+- Viewer-side C++ Companion integration code lives on `migration/inrealm-firestorm-7.2.5`
+  (this branch is the standalone Sidecar feature branch).

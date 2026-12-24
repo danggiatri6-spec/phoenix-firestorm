@@ -47,6 +47,40 @@ import time
 import urllib.parse
 from dataclasses import dataclass
 from typing import Any
+import importlib
+
+
+def collect_dependency_status(ffmpeg_bin: str | None = None) -> dict[str, Any]:
+    """Check native Python WebRTC deps (real import catches broken DLLs) and ffmpeg."""
+    missing: list[str] = []
+    for module_name in ("aiohttp", "av", "aiortc"):
+        try:
+            importlib.import_module(module_name)
+        except Exception:
+            missing.append(module_name)
+    ff_path = shutil.which(ffmpeg_bin or os.environ.get("INREALM_FFMPEG", "ffmpeg"))
+    if ff_path is None:
+        missing.append("ffmpeg")
+    return {
+        "ok": not missing,
+        "missing": missing,
+        "python": sys.executable,
+        "ffmpeg": ff_path or "",
+    }
+
+
+# Handle --check-deps BEFORE the heavy try-import block below, so a missing or
+# broken `av`/`aiortc` install still produces clean machine-readable JSON on stdout.
+if "--check-deps" in sys.argv[1:]:
+    _ff = None
+    if "--ffmpeg" in sys.argv[1:]:
+        _idx = sys.argv.index("--ffmpeg")
+        if _idx + 1 < len(sys.argv):
+            _ff = sys.argv[_idx + 1]
+    _status = collect_dependency_status(_ff)
+    print(json.dumps(_status, separators=(",", ":")), flush=True)
+    raise SystemExit(0 if _status["ok"] else 2)
+
 
 try:
     import aiohttp
@@ -1198,6 +1232,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="Optional audio capture source (lavfi is a self-test tone)")
     parser.add_argument("--audio-device", default="", help="Device name for pulse/alsa/dshow audio capture")
     parser.add_argument("--ffmpeg", default=os.environ.get("INREALM_FFMPEG", "ffmpeg"))
+    parser.add_argument("--check-deps", action="store_true", help="Check runtime deps and exit without creating a session")
     parser.add_argument("--max-watchers", type=int, default=1, choices=[1, 2, 3, 4])
     parser.add_argument("--duration", type=float, default=0.0, help="Auto close the session after N seconds")
     parser.add_argument("--exit-on-watcher-leave", action="store_true")
@@ -1223,6 +1258,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if getattr(args, "check_deps", False):
+        status = collect_dependency_status(args.ffmpeg)
+        print(json.dumps(status, separators=(",", ":")), flush=True)
+        return 0 if status["ok"] else 2
     return asyncio.run(StreamSidecar(args).run())
 
 
