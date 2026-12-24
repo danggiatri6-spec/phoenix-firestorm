@@ -25,6 +25,7 @@
  */
 
 #include "llviewerprecompiledheaders.h"
+#include "../../hybridworld/companion/inrealm_companion_sl_adapter.h"
 
 #include "llviewerdisplay.h"
 #include "../../hybridworld/inrealm_mode/inrealm_sl_host_bridge.h"
@@ -644,6 +645,12 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
     if (hybridworld::inrealm::InRealmSlHostBridge::instanceExists())
     {
         hybridworld::inrealm::InRealmSlHostBridge::instance().processPendingGpuDeletes();
+    }
+
+    // Watchdog for remote mobile touch movement (auto-release on stalled network).
+    if (hybridworld::companion::InRealmCompanionBridge::getInstance().isMobileStreamActive())
+    {
+        hybridworld::companion::InRealmCompanionSlAdapter::processFrameTick();
     }
 
     if (gShaderProfileFrame)

@@ -12,10 +12,6 @@ namespace hybridworld::companion
 namespace
 {
 constexpr std::size_t MAX_MESSAGE_BYTES = 16 * 1024;
-constexpr std::size_t MAX_CHAT_BYTES = 1024;
-constexpr std::size_t MAX_ID_BYTES = 64;
-constexpr double MAX_CAMERA_ANGLE_DELTA = 1.0;
-constexpr double MAX_CAMERA_ZOOM_DELTA = 5.0;
 
 bool number(const boost::json::object& object, const char* key, double& value)
 {
@@ -62,7 +58,7 @@ bool valid(std::string_view type, const boost::json::value& payload)
     if (type == "move")
     {
         return number(object, "x", x) && number(object, "y", y)
-            && x >= -1.0 && x <= 1.0 && y >= -1.0 && y <= 1.0
+            && policy::isValidMove(x, y)
             && boolean(object, "run") && boolean(object, "fly")
             && boolean(object, "stand_up");
     }
@@ -72,34 +68,45 @@ bool valid(std::string_view type, const boost::json::value& payload)
         return number(object, "delta_yaw", x)
             && number(object, "delta_pitch", y)
             && number(object, "delta_zoom", z)
-            && std::abs(x) <= MAX_CAMERA_ANGLE_DELTA
-            && std::abs(y) <= MAX_CAMERA_ANGLE_DELTA
-            && std::abs(z) <= MAX_CAMERA_ZOOM_DELTA
+            && policy::isValidCamera(x, y, z)
             && boolean(object, "toggle_mouselook");
     }
 
     if (type == "tap_pick")
     {
         return number(object, "u", x) && number(object, "v", y)
-            && x >= 0.0 && x <= 1.0 && y >= 0.0 && y <= 1.0;
+            && policy::isValidTapPick(x, y);
     }
 
     if (type == "object_action")
     {
-        if (!stringField(object, "object_id", MAX_ID_BYTES, true)
+        if (!stringField(object, "object_id", policy::kMaxObjectIdBytes, true)
             || !stringField(object, "action", 16, true))
         {
             return false;
         }
+        const auto& object_id = object.at("object_id").as_string();
         const auto& action = object.at("action").as_string();
-        return action == "touch" || action == "sit" || action == "pay";
+        return policy::isValidObjectActionText(
+            std::string_view(object_id.c_str(), object_id.size()),
+            std::string_view(action.c_str(), action.size()));
     }
 
     if (type == "send_chat")
     {
-        return stringField(object, "channel", 32)
-            && stringField(object, "target_id", MAX_ID_BYTES)
-            && stringField(object, "text", MAX_CHAT_BYTES, true);
+        if (!stringField(object, "channel", policy::kMaxChannelBytes)
+            || !stringField(object, "target_id", policy::kMaxTargetIdBytes)
+            || !stringField(object, "text", policy::kMaxChatBytes, true))
+        {
+            return false;
+        }
+        const auto& channel = object.at("channel").as_string();
+        const auto& target_id = object.at("target_id").as_string();
+        const auto& text = object.at("text").as_string();
+        return policy::isValidSendChat(
+            std::string_view(channel.c_str(), channel.size()),
+            std::string_view(target_id.c_str(), target_id.size()),
+            std::string_view(text.c_str(), text.size()));
     }
 
     if (type == "toggle_inrealm")
@@ -114,8 +121,7 @@ bool valid(std::string_view type, const boost::json::value& payload)
             return false;
         }
         const auto& preset = object.at("preset").as_string();
-        return preset == "480p24" || preset == "540p30"
-            || preset == "720p30" || preset == "idle5";
+        return policy::isValidQualityPreset(std::string_view(preset.c_str(), preset.size()));
     }
 
     // Unknown command types are never forwarded to the Viewer adapter.
@@ -158,17 +164,29 @@ bool InRealmCompanionBridge::startTransport(uint16_t port)
     return transport_->start(port);
 }
 
+void InRealmCompanionBridge::setControlMode(ViewerControlMode m)
+{
+    if (m != ViewerControlMode::MobileWebStream)
+    {
+        // Releasing remote movement keys BEFORE desktop reclaims input prevents
+        // stuck walking/running when control is handed back or stream stops.
+        InRealmCompanionSlAdapter::releaseAllControls();
+    }
+    mode_ = m;
+}
+
 void InRealmCompanionBridge::stopTransport()
 {
+    // Contract invariant: switch to DesktopLocal BEFORE stopping transport.
+    setControlMode(ViewerControlMode::DesktopLocal);
     transport_->stop();
-    mode_ = ViewerControlMode::DesktopLocal;
 }
 
 void InRealmCompanionBridge::dispatch(
     std::string_view type,
     const boost::json::value& payload)
 {
-    if (isMobileStreamActive() && handler_ && valid(type, payload))
+    if (isMobileStreamActive() && rate_limiter_.allowNow() && handler_ && valid(type, payload))
     {
         handler_(type, payload);
     }
