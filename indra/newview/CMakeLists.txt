@@ -94,6 +94,9 @@ set(viewer_SOURCE_FILES
     ../../hybridworld/inrealm_mode/inrealm_sl_host_bridge.cpp
     ../../hybridworld/inrealm_mode/inrealm_terrain_renderer.cpp
     ../../hybridworld/inrealm_mode/inrealm_water_renderer.cpp
+    ../../hybridworld/companion/inrealm_companion_bridge.cpp
+    ../../hybridworld/companion/inrealm_clean_feed_controller.cpp
+    ../../hybridworld/companion/inrealm_companion_sl_adapter.cpp
     alfloaterregiontracker.cpp
     animationexplorer.cpp
     ao.cpp

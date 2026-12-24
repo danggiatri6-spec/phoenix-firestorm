@@ -1,0 +1,3 @@
+#pragma once
+#include "inrealm_companion_types.h"
+namespace hybridworld::companion{class InRealmCompanionSlAdapter{public:static void applyMove(const MobileMoveCommand&);static void applyCamera(const MobileCameraCommand&);static void pick(const MobileTapPickCommand&);static void performObjectAction(const MobileObjectActionCommand&);static void sendChat(const MobileChatSendCommand&);static void toggleInRealm(bool);static void setQuality(StreamQualityPreset);static void refreshConnectionStatus();};}
