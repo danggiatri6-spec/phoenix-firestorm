@@ -2,18 +2,26 @@
 
 #include "inrealm_companion_types.h"
 
+#include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace hybridworld::companion
 {
 struct CleanFeedSnapshot
 {
+    std::uint32_t schema_version{ 1 };
     int width{};
     int height{};
     int fps{};
+    int frame_rate_limit{};
+    bool maximized{};
+    bool fullscreen{};
     bool ui_visible{ true };
+    bool idle_throttle{};
     std::string quality;
+    std::vector<std::string> visible_companion_floaters;
     bool valid{};
 };
 
