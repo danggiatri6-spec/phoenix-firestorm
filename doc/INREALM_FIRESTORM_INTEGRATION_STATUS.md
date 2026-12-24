@@ -112,3 +112,12 @@ The next safe step is to compile this branch in a Firestorm build environment, r
 - This is handler-level protection; menu visibility/enable-state polish for these specific Advanced terrain entries remains a separate follow-up.
 - Commit: `300a2e790083f5344bb700b7ae46bd3ea1c8c5c0`.
 - Validation: source edits committed; no Firestorm compile or runtime test was run.
+
+
+### Terrain menu-state enforcement
+
+- Extended the Creator-mode predicate used by the local terrain paint-map menu enable callback. It now requires both Creator mode and the existing terrain-bake shader capability.
+- Wired the same enable predicate to Rebuild Terrain and Delete Local Paintmap, so these Advanced > Terrain entries are disabled in Player mode rather than appearing actionable and silently doing nothing.
+- Handler-level guards from the preceding commit remain as defense in depth.
+- Code commits: `73ab28f2f35b15c991149703a7e943502026384c` and `6ff749553308e68eb69ac48f8c0d5e697674f239`.
+- Validation: inspected the C++ predicate and corresponding XUI callbacks. No Firestorm compile or runtime test was run.
