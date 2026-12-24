@@ -27,6 +27,7 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "llviewerdisplay.h"
+#include "../../hybridworld/inrealm_mode/inrealm_sl_host_bridge.h"
 
 #include "fsyspath.h"
 #include "hexdump.h"
@@ -638,6 +639,12 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
         return;
     }
 
+    // Drain deferred InRealm GL deletions once per active viewer frame without
+    // invoking any InRealm scene rendering while Standard SL mode is selected.
+    if (hybridworld::inrealm::InRealmSlHostBridge::instanceExists())
+    {
+        hybridworld::inrealm::InRealmSlHostBridge::instance().processPendingGpuDeletes();
+    }
 
     if (gShaderProfileFrame)
     {
