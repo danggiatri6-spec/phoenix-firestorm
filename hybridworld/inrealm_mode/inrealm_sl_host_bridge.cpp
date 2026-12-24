@@ -821,6 +821,11 @@ void InRealmSlHostBridge::shutdown()
     controller_.waterRenderer().clearAll();
 }
 
+void InRealmSlHostBridge::processPendingGpuDeletes()
+{
+    controller_.terrainRenderer().processPendingGpuDeletes();
+}
+
 void InRealmSlHostBridge::onAgentParcelChanged()
 {
     // Invalidate any in-flight scene response immediately, including when no parcel is available.
