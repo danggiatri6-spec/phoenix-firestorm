@@ -68,3 +68,11 @@ The next safe step is to compile this branch in a Firestorm build environment, r
 - Added a Build-menu toggle for Creator mode using Firestorm's existing generic `CheckControl` / `ToggleControl` listeners. This provides a post-login mode state entry without changing authentication or requiring a relog.
 - Player mode is explicitly intended to retain the native appearance/outfit system, AO and animation playback, EEP environment/sky controls, audio/music, social features, movement, and InRealm scene playback.
 - Scope of this first slice: persisted mode state and UI toggle only. It does not yet gate Build tools, stop Creator background work, defer CEF, or claim a performance improvement. Those integrations must consume this setting in their actual entry points and lifecycle paths.
+
+
+### Creator tool entry-point gate
+
+- Replaced the Creator Mode menu action with a dedicated toggle listener. Switching back to Player closes the Build floater so its active editing panels do not remain open.
+- Guarded the main object-build, GLTF material-edit, land-build, and land-edit command paths. Player-mode calls are safely ignored before camera/tool state is changed.
+- Added a final guard in `LLFloaterTools::onOpen()` so direct floater invocations cannot keep the Build tools open in Player mode.
+- This is a functional access/lifecycle gate, not yet a complete performance profile: it prevents opening the main Build floater and those known entry paths, but does not yet defer every creator subsystem or unload already initialized shared libraries.
