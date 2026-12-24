@@ -27,3 +27,18 @@ Upstream baseline audited: `4ac201fdc56127de27de34567286885f4e75d194`
 This is source placement and CMake source registration only. No Firestorm Windows/MSVC, macOS, or Linux build was run in this environment. No runtime initialization, render-pipeline hooks, avatar/object visibility interception, menu/hotkey wiring, or audio coordination has been enabled. Those remain separate stages and must be validated against compiler diagnostics and viewer regression tests before enabling InRealm behavior.
 
 The next safe step is to compile this branch in a Firestorm build environment, resolve real compile/link errors, and only then wire runtime behavior behind a default-OFF feature gate.
+
+
+## Latest migration-branch sync and GPU lifecycle work
+
+- Created working branch `migration/inrealm-firestorm-7.2.5` from the existing `Firestorm_7.2.5` branch. The Firestorm branch already contained the additive seven-file CMake source registration; it was preserved.
+- Synchronized all 15 InRealm module headers/sources from the audited `sl-hybrid-viewer:migration/firestorm-7.2.5` branch, including coroutine lifecycle generation guards, GL state restoration, GLB cache pruning, explicit GL resource release APIs, and deferred terrain GPU deletion.
+- Updated `InRealmSlHostBridge::renderWorldPass()` to drain deferred terrain GPU deletions before the Standard SL early return.
+- Added an actual Firestorm shutdown call in `indra/newview/llviewerwindow.cpp`: `hybridworld::inrealm::releaseInRealmGpuResources();` at the start of `LLViewerWindow::shutdownGL()`, before Firestorm's pipeline and GL teardown.
+
+## Still not complete
+
+- The InRealm bridge is not yet initialized from Firestorm startup, and its world/post-alpha render passes, visibility filters, menu and hotkey callbacks are not yet wired into the viewer. The shutdown call is safe as an idempotent release of zero-initialized static GPU state even before runtime initialization, but the full mode is not yet active.
+- No Windows/MSVC, macOS, or Linux compile has been run. No GitHub Actions workflow run was associated with the latest commit.
+- The Firestorm render integration must call the bridge world pass consistently for deferred terrain deletion to drain during normal operation; this call path still needs to be wired and verified.
+- Audio coordination, viewer singleton shutdown order, parcel callback teardown, and full login/teleport/parcel-crossing regression remain open.
