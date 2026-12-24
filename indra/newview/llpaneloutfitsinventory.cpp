@@ -425,7 +425,18 @@ void LLPanelOutfitsInventory::onTabChange()
 
     if (mGearMenu)
     {
-        mGearMenu->setMenu(mActivePanel->getGearMenu(), LLMenuButton::MP_BOTTOM_LEFT);
+        LLToggleableMenu* menu = mActivePanel->getGearMenu();
+        if (menu)
+        {
+            mGearMenu->setMenu(menu, LLMenuButton::MP_BOTTOM_LEFT);
+        }
+        // LLMenuButton::setMenu(nullptr, ...) is intentionally a no-op.
+        // Hide the whole layout panel so a previous tab's menu cannot remain
+        // visible or leave an empty toolbar slot in the local Catalog tab.
+        if (mGearMenu->getParent())
+        {
+            mGearMenu->getParent()->setVisible(menu != nullptr);
+        }
     }
     if (mSortMenu && mSortMenuPanel)
     {
