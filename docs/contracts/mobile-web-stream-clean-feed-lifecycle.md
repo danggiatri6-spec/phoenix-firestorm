@@ -14,28 +14,30 @@ States:
 Allowed transitions:
 - Desktop → Entering → CleanFeed
 - Entering → Desktop if capture/persist fails (no UI or quality mutation)
+- Entering → Desktop with a retained recovery marker if apply and rollback both fail
 - CleanFeed → Restoring → Desktop
 - CleanFeed → RecoveryPending after abnormal process termination (represented by persisted record, not a live runtime state)
 - RecoveryPending → Restoring → Desktop
 
-## Snapshot must include
+## Snapshot schema
 
-- Desktop window width and height, plus maximized/fullscreen state if the Viewer exposes it.
+The versioned `CleanFeedSnapshot` must include:
+- Schema version and validity marker.
+- Desktop window width and height, plus maximized/fullscreen state.
 - Current UI visibility state and the list of Companion-hidden floaters that were visible before entry.
 - Current native render quality settings affected by the selected preset.
 - Current frame-rate limit / idle throttle state, if modified.
-- A versioned snapshot schema and validity marker.
-- No credentials, chat content, parcel data, or audio URL are part of this recovery snapshot.
+- No credentials, chat content, parcel data, or audio URL.
 
 ## Transaction rules
 
 1. Capture the full snapshot without changing Viewer state.
-2. Persist snapshot with version and valid marker.
-3. Apply quality preset and Clean Feed UI changes.
-4. If any apply step fails, restore from snapshot and clear the marker only after restore succeeds.
+2. Persist snapshot with version and valid marker. Persistence must return success.
+3. Apply quality preset and Clean Feed UI changes. Host callbacks must report success/failure.
+4. If any apply step fails, restore from snapshot. Clear the marker only if restore succeeds; otherwise retain it for startup recovery.
 5. On exit, first disable remote command acceptance and stop transport; then restore UI, window, quality, FPS/idle state.
 6. Clear the persisted recovery marker only after successful restore.
-7. If restore fails, leave the marker intact and keep Companion disabled so a later startup can retry.
+7. If restore or marker clearing fails, retain the snapshot and keep Companion disabled so a later retry is possible.
 8. Desktop reclaim must be a local Viewer action and must not depend on mobile transport health.
 
 ## UI restore details
@@ -44,7 +46,7 @@ Do not globally destroy or unregister floaters. Hide/suppress only the explicitl
 
 ## Quality preset mapping
 
-The Companion preset is a policy label, not a direct numeric render setting. Native Viewer settings should be mapped in one adapter and snapshot their previous values. The initial implementation should only alter settings that are confirmed supported by the current Firestorm build; unknown or unavailable controls should remain unchanged. `Idle_5fps` must be applied only while idle and return to the selected active preset when input resumes.
+The Companion preset is a policy label, not a direct numeric render setting. Native Viewer settings should be mapped in one adapter and snapshot their previous values. The initial implementation should only alter settings confirmed supported by the current Firestorm build; unknown or unavailable controls remain unchanged. `idle5` must apply only while idle and return to the selected active preset when input resumes.
 
 ## Tests required
 
