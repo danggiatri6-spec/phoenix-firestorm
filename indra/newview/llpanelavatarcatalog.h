@@ -19,6 +19,10 @@ public:
     virtual ~LLPanelAvatarCatalog() = default;
 
     bool postBuild() override;
+    void onOpen(const LLSD& key) override;
+
+private:
+    void refreshStatus();
     void onFilterSubStringChanged(const std::string& new_string,
                                   const std::string& old_string) override;
     bool isActionEnabled(const LLSD& userdata) override;
