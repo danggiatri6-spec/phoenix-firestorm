@@ -116,6 +116,40 @@ class CompanionLoopbackTests(unittest.IsolatedAsyncioTestCase):
                 reader, writer = await asyncio.open_connection("127.0.0.1", bridge.port)
                 writer.close()
 
+    async def test_shutdown_endpoint_auth_csrf_guard_and_callback(self) -> None:
+        stop_calls: list[int] = []
+        token = "shutdown-test-token-123456"
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge = sidecar.CompanionLoopbackBridge(
+                port=0, token=token, session_id="ss_shutdown",
+                discovery_file=str(Path(tmp) / "disc.json"),
+                stop_callback=lambda: stop_calls.append(1),
+            )
+            await bridge.start()
+            try:
+                url = f"http://127.0.0.1:{bridge.port}/shutdown"
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as http:
+                    r = await http.post(url)
+                    self.assertEqual(r.status, 401)
+                    r = await http.post(url, headers={"X-InRealm-Companion-Token": token, "Origin": "https://evil.example"})
+                    self.assertEqual(r.status, 403)
+                    r = await http.post(url, headers={"X-InRealm-Companion-Token": token, "Sec-Fetch-Site": "cross-site"})
+                    self.assertEqual(r.status, 403)
+                    r = await http.get(f"http://127.0.0.1:{bridge.port}/poll?wait=0",
+                                       headers={"X-InRealm-Companion-Token": token, "Origin": "http://localhost:9999"})
+                    self.assertEqual(r.status, 403, "browser Origin must also be rejected on loopback /poll")
+                    await asyncio.sleep(0.05)
+                    self.assertEqual(stop_calls, [])
+
+                    r = await http.post(url, headers={"X-InRealm-Companion-Token": token})
+                    self.assertEqual(r.status, 200)
+                    body = await r.json()
+                    self.assertEqual(body, {"ok": True, "stopping": True})
+                    await asyncio.sleep(0.05)
+                    self.assertEqual(stop_calls, [1])
+            finally:
+                await bridge.stop()
+
     async def test_chat_event_bridge_type_is_supported(self) -> None:
         from inrealm_stream_sidecar import COMPANION_BRIDGE_EVENT_MAP
         self.assertEqual(COMPANION_BRIDGE_EVENT_MAP.get("chat"), "chat_event")

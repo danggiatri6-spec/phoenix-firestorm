@@ -3,6 +3,9 @@
 #include "inrealm_local_transport.h"
 #include "inrealm_companion_bridge.h"
 #include "llerror.h"
+#include "llcoros.h"
+#include "llcorehttputil.h"
+#include "llbuffer.h"
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -138,7 +141,7 @@ void InRealmSidecarHost::stop()
     {
         signalChildGraceful();
         state_ = SidecarHostState::Stopping;
-        stop_deadline_ms_ = nowMs() + 4000;
+        stop_deadline_ms_ = nowMs() + 6500;
     }
 }
 
@@ -361,8 +364,42 @@ void InRealmSidecarHost::signalChildGraceful()
 {
     if (child_exited_ || child_pid_ <= 0) return;
 #ifdef _WIN32
-    // No console shared with CREATE_NO_WINDOW child: graceful signal unavailable via console ctrl;
-    // backend TTL cleans session lease if Sidecar does not get shutdown hook. Use TerminateProcess.
+    // CREATE_NO_WINDOW children have no shared console for Ctrl events. Prefer the
+    // authenticated loopback HTTP /shutdown endpoint (runs identical graceful path
+    // as SIGINT: close Gateway session, stop FFmpeg, remove discovery file). Only
+    // force-kill if no loopback listener exists (non-control mode); Stopping state
+    // still applies TerminateProcess at stop_deadline_ms_ if graceful close stalls.
+    const std::string content = readFileBounded(spec_.discovery_file, 16384);
+    std::string token;
+    uint16_t port = 0;
+    if (!content.empty() && policy::parseCompanionDiscovery(content, child_pid_, token, port))
+    {
+        const std::string url = "http://127.0.0.1:" + std::to_string(port) + "/shutdown";
+        LLCoros::instance().launch("InRealmSidecarHttpShutdown", [url, token]() {
+            try
+            {
+                auto options = std::make_shared<LLCore::HttpOptions>();
+                options->setFollowRedirects(false);
+                options->setTimeout(4);
+                options->setTransferTimeout(4);
+                options->setRetries(1);
+                auto headers = std::make_shared<LLCore::HttpHeaders>();
+                headers->append("X-InRealm-Companion-Token", token);
+                headers->append("Content-Type", "application/json");
+                auto adapter = std::make_shared<LLCoreHttpUtil::HttpCoroutineAdapter>(
+                    "InRealmSidecarShutdown", LLCore::HttpRequest::DEFAULT_POLICY_ID);
+                auto request = std::make_shared<LLCore::HttpRequest>();
+                auto body = std::make_shared<LLCore::BufferArray>();
+                const std::string empty_json = "{}";
+                body->append(empty_json.data(), empty_json.size());
+                adapter->postRawAndSuspend(request, url, body, options, headers);
+            }
+            catch (const std::exception&)
+            {
+            }
+        });
+        return;
+    }
     forceKillChild();
 #else
     const pid_t p = static_cast<pid_t>(child_pid_);

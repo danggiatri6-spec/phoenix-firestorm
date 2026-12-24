@@ -82,6 +82,12 @@ def main() -> int:
         if "showSystemTipSafe" in line:
             assert "owner_key" not in line and "token" not in line
 
+
+    # 9. Graceful stop uses loopback HTTP POST /shutdown on Windows with token header before deadline kill.
+    sig_body = extract_body(host_cpp, "void InRealmSidecarHost::signalChildGraceful()")
+    assert "/shutdown" in sig_body and "X-InRealm-Companion-Token" in sig_body
+    assert "parseCompanionDiscovery" in sig_body
+
     print("sidecar lifecycle source guards OK")
     return 0
 
