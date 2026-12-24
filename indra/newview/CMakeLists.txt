@@ -87,6 +87,13 @@ endif ()
 
 set(viewer_SOURCE_FILES
 # <Add FS includes below this line>
+    ../../hybridworld/inrealm_mode/inrealm_asset_loader.cpp
+    ../../hybridworld/inrealm_mode/inrealm_mode_controller.cpp
+    ../../hybridworld/inrealm_mode/inrealm_parcel_filter.cpp
+    ../../hybridworld/inrealm_mode/inrealm_scene_builder.cpp
+    ../../hybridworld/inrealm_mode/inrealm_sl_host_bridge.cpp
+    ../../hybridworld/inrealm_mode/inrealm_terrain_renderer.cpp
+    ../../hybridworld/inrealm_mode/inrealm_water_renderer.cpp
     alfloaterregiontracker.cpp
     animationexplorer.cpp
     ao.cpp
