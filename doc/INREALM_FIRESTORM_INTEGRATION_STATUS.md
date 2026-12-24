@@ -101,3 +101,6 @@ The next safe step is to compile this branch in a Firestorm build environment, r
 - This uses the existing Creator-mode setting and leaves Firestorm's media/CEF lifecycle untouched.
 - Commit: `e539dbcb5abd296857c76a0ef09e897664bbff70`.
 - Validation: source-level listener inspection only. No Firestorm compile or runtime test was run.
+
+- Follow-up menu-state fix: the Advanced GLTF menu's shared `enable_gltf()` predicate now returns false in Player mode. This hides/disables the GLTF authoring submenu actions at the menu-state layer as well as guarding their handlers. GLTF scene rendering itself is not disabled.
+- Commit: `3b03c75452e220828444655e3cefa05456d311a2`.
