@@ -116,6 +116,11 @@ class CompanionLoopbackTests(unittest.IsolatedAsyncioTestCase):
                 reader, writer = await asyncio.open_connection("127.0.0.1", bridge.port)
                 writer.close()
 
+    async def test_chat_event_bridge_type_is_supported(self) -> None:
+        from inrealm_stream_sidecar import COMPANION_BRIDGE_EVENT_MAP
+        self.assertEqual(COMPANION_BRIDGE_EVENT_MAP.get("chat"), "chat_event")
+        self.assertEqual(COMPANION_BRIDGE_EVENT_MAP.get("pick_result"), "pick_result")
+
     async def test_queue_cap_bounds_memory(self) -> None:
         bridge = sidecar.CompanionLoopbackBridge(port=0, token="0123456789abcdef", session_id="ss", queue_max=5)
         bridge._running = True  # allow enqueue without opening a socket

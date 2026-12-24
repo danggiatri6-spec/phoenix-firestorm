@@ -81,6 +81,7 @@ COMPANION_BRIDGE_EVENT_MAP = {
     "pick_result": "pick_result",
     "world_state": "world_state",
     "chat_event": "chat_event",
+    "chat": "chat_event",
     "control_ack": "control_ack",
     "control_result": "control_ack",
 }
