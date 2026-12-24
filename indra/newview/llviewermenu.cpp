@@ -7686,6 +7686,11 @@ bool enable_object_return()
 
 bool enable_object_delete()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return false;
+    }
+
     bool new_value =
 #ifdef HACKED_GODLIKE_VIEWER
     true;
@@ -7744,11 +7749,15 @@ void handle_object_return()
 
 void handle_object_delete()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return;
+    }
 
-        if (LLSelectMgr::getInstance())
-        {
-            LLSelectMgr::getInstance()->doDelete();
-        }
+    if (LLSelectMgr::getInstance())
+    {
+        LLSelectMgr::getInstance()->doDelete();
+    }
 
         // and close any pie/context menus when done
         gMenuHolder->hideMenus();
@@ -7761,6 +7770,11 @@ void handle_object_delete()
 
 void handle_force_delete()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return;
+    }
+
     LLSelectMgr::getInstance()->selectForceDelete();
 }
 

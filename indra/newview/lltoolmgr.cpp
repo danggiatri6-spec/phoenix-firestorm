@@ -223,6 +223,24 @@ bool LLToolMgr::usingTransientTool()
     return mTransientTool != nullptr;
 }
 
+namespace
+{
+    // Central list of world-authoring tools blocked in Player mode. Shared by
+    // toolset selection, tool-index selection and setCurrentTool() so a rejected
+    // tool can never remain cached as LLToolset::mSelectedTool.
+    bool is_inrealm_authoring_tool(const LLTool* tool)
+    {
+        return tool
+            && (tool == LLToolCompTranslate::getInstance()
+                || tool == LLToolCompScale::getInstance()
+                || tool == LLToolCompRotate::getInstance()
+                || tool == LLToolCompCreate::getInstance()
+                || tool == LLToolBrushLand::getInstance()
+                || tool == LLToolFace::getInstance()
+                || tool == LLToolSelectLand::getInstance());
+    }
+}
+
 void LLToolMgr::setCurrentToolset(LLToolset* current)
 {
     if (!current)
@@ -255,12 +273,7 @@ void LLToolMgr::setCurrentTool( LLTool* tool )
     // Player mode is read-only for world authoring. Enforce this at the
     // central tool assignment point so menu, shortcut, toolbar, and direct
     // toolset selection paths cannot activate an editing tool accidentally.
-    if (!gSavedSettings.getBOOL("InRealmCreatorMode")
-        && (tool == LLToolCompTranslate::getInstance()
-            || tool == LLToolCompCreate::getInstance()
-            || tool == LLToolBrushLand::getInstance()
-            || tool == LLToolFace::getInstance()
-            || tool == LLToolSelectLand::getInstance()))
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode") && is_inrealm_authoring_tool(tool))
     {
         tool = LLToolPie::getInstance();
     }
@@ -599,6 +612,10 @@ void LLToolset::addTool(LLTool* tool)
 
 void LLToolset::selectTool(LLTool* tool)
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode") && is_inrealm_authoring_tool(tool))
+    {
+        tool = LLToolPie::getInstance();
+    }
     mSelectedTool = tool;
     LLToolMgr::getInstance()->setCurrentTool( mSelectedTool );
 }
@@ -609,6 +626,10 @@ void LLToolset::selectToolByIndex( S32 index )
     LLTool *tool = (index >= 0 && index < (S32)mToolList.size()) ? mToolList[index] : NULL;
     if (tool)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode") && is_inrealm_authoring_tool(tool))
+        {
+            tool = LLToolPie::getInstance();
+        }
         mSelectedTool = tool;
         LLToolMgr::getInstance()->setCurrentTool( tool );
     }

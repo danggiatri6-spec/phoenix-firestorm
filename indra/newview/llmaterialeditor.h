@@ -168,6 +168,7 @@ class LLMaterialEditor : public LLPreview, public LLVOInventoryListener
     bool postBuild() override;
     void onClickCloseBtn(bool app_quitting = false) override;
 
+    void onOpen(const LLSD& key) override;
     void onClose(bool app_quitting) override;
     void draw() override;
     void handleReshape(const LLRect& new_rect, bool by_user = false) override;

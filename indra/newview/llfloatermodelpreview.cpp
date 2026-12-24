@@ -425,6 +425,11 @@ void LLFloaterModelPreview::initModelPreview()
 //static
 void LLFloaterModelPreview::showModelPreview(const LLUUID& dest_folder)
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return;
+    }
+
     LLFloaterModelPreview* fmp = (LLFloaterModelPreview*)LLFloaterReg::getInstance("upload_model");
     if (fmp && !fmp->isModelLoading())
     {
@@ -540,6 +545,11 @@ void LLFloaterModelPreview::disableViewOption(const std::string& option)
 
 void LLFloaterModelPreview::loadHighLodModel()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return;
+    }
+
     mModelPreview->mLookUpLodFiles = true;
     loadModel(3);
 }
@@ -1056,6 +1066,11 @@ bool LLFloaterModelPreview::handleScrollWheel(S32 x, S32 y, S32 clicks)
 /*virtual*/
 void LLFloaterModelPreview::onOpen(const LLSD& key)
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        closeFloater();
+        return;
+    }
     LLModelPreview::sIgnoreLoadedCallback = false;
     requestAgentUploadPermissions();
 }
