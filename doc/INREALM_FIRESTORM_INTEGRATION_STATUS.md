@@ -139,3 +139,12 @@ The next safe step is to compile this branch in a Firestorm build environment, r
 - Creator mode retains the normal saved-window restoration behavior. This does not globally alter floater registration or interfere with Player-facing windows such as outfit, animation playback, environment, chat, or media UI.
 - Commit: `260a6f37b3efc4b394e0b9825877bab7c1d75344`.
 - Validation: inspected the login restore call site, visibility-control naming/registration, and the exact source diff. No Firestorm compile or runtime test was run.
+
+
+### Creator → Player floater teardown
+
+- Switching from Creator to Player now closes the complete Creator-only floater set used by the login restore filter: Build, Build Options, Bulk Upload, GLTF Asset Editor, Material Editor, Live Material Editor, Script Colors, Model Upload, and Script Upload.
+- The active Build toolset is exited first through `LLToolMgr::leaveBuildMode()`; the floater teardown then uses `LLFloaterReg::hideInstance()`, which only closes an existing instance and does not instantiate missing windows.
+- Existing handler-level Creator checks remain in place as defense in depth.
+- Commit: `891a2ba3b6ab79b5aecd5a4244baa0465469a0fb`.
+- Validation: source diff reviewed and floater names cross-checked against the Player login restore filter. No Firestorm build or runtime mode-switch test has been run.
