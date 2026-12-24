@@ -1,36 +1,326 @@
 #include "inrealm_companion_bridge.h"
 #include "inrealm_companion_sl_adapter.h"
+
 #include <boost/json.hpp>
 #include <boost/json/src.hpp>
+
 #include <cmath>
 #include <utility>
-namespace hybridworld::companion {
-namespace { bool num(const boost::json::object&o,const char*k,double&v){auto p=o.if_contains(k);if(!p||!p->is_number())return false;v=p->to_number<double>();return std::isfinite(v);} bool boo(const boost::json::object&o,const char*k){auto p=o.if_contains(k);return p&&p->is_bool();} bool str(const boost::json::object&o,const char*k,bool ne=false){auto p=o.if_contains(k);return p&&p->is_string()&&(!ne||!p->as_string().empty());}
-bool valid(std::string_view t,const boost::json::value&v){if(!v.is_object())return false;auto&o=v.as_object();double x,y,z;
-if(t=="move")return num(o,"x",x)&&num(o,"y",y)&&x>=-1&&x<=1&&y>=-1&&y<=1&&boo(o,"run")&&boo(o,"fly")&&boo(o,"stand_up");
-if(t=="camera")return num(o,"delta_yaw",x)&&num(o,"delta_pitch",y)&&num(o,"delta_zoom",z)&&boo(o,"toggle_mouselook");
-if(t=="tap_pick")return num(o,"u",x)&&num(o,"v",y)&&x>=0&&x<=1&&y>=0&&y<=1;
-if(t=="object_action"){if(!str(o,"object_id",true)||!str(o,"action",true))return false;auto a=o.at("action").as_string();return a=="touch"||a=="sit"||a=="pay";}
-if(t=="send_chat")return str(o,"channel")&&str(o,"target_id")&&str(o,"text",true);
-if(t=="toggle_inrealm")return boo(o,"enabled");
-if(t=="set_quality"){if(!str(o,"preset",true))return false;auto p=o.at("preset").as_string();return p=="480p24"||p=="540p30"||p=="720p30"||p=="idle5";}return false;}}
-InRealmCompanionBridge::InRealmCompanionBridge(){handler_=[](std::string_view t,const boost::json::value&p){InRealmCompanionSlAdapter::handleCommand(t,p);};}
-InRealmCompanionBridge& InRealmCompanionBridge::getInstance(){static InRealmCompanionBridge b;return b;}
-void InRealmCompanionBridge::setTransport(std::unique_ptr<ICompanionTransport> t){transport_->stop();owned_=std::move(t);transport_=owned_?owned_.get():&null_;transport_->setCommandHandler([this](auto t,const auto&p){dispatch(t,p);});}
-void InRealmCompanionBridge::setCommandHandler(CommandHandler h){handler_=std::move(h);} bool InRealmCompanionBridge::startTransport(uint16_t p){return transport_->start(p);} void InRealmCompanionBridge::stopTransport(){transport_->stop();mode_=ViewerControlMode::DesktopLocal;}
-void InRealmCompanionBridge::dispatch(std::string_view t,const boost::json::value&p){if(isMobileStreamActive()&&handler_&&valid(t,p))handler_(t,p);}
-std::string InRealmCompanionBridge::serializeMessage(std::string_view t,const boost::json::value&p){return boost::json::serialize(boost::json::object{{"v",1},{"type",std::string(t)},{"payload",p}});}
-bool InRealmCompanionBridge::parseMessage(std::string_view s,std::string&t,boost::json::value&p){try{auto v=boost::json::parse(s);if(!v.is_object())return false;auto&o=v.as_object();auto n=o.if_contains("v"),a=o.if_contains("type"),b=o.if_contains("payload");if(!n||!n->is_int64()||n->as_int64()!=1||!a||!a->is_string()||!b)return false;t=a->as_string().c_str();p=*b;return true;}catch(...){return false;}}
-bool InRealmCompanionBridge::handleIncomingJson(std::string_view s){std::string t;boost::json::value p;if(!parseMessage(s,t,p)||!valid(t,p))return false;dispatch(t,p);return true;}
-void InRealmCompanionBridge::send(std::string_view t,const boost::json::value&p){if(isMobileStreamActive())transport_->sendJson(serializeMessage(t,p));}
-void InRealmCompanionBridge::onMove(const MobileMoveCommand&c){dispatch("move",{{"x",c.x},{"y",c.y},{"run",c.run},{"fly",c.fly},{"stand_up",c.stand_up}});}
-void InRealmCompanionBridge::onCamera(const MobileCameraCommand&c){dispatch("camera",{{"delta_yaw",c.delta_yaw},{"delta_pitch",c.delta_pitch},{"delta_zoom",c.delta_zoom},{"toggle_mouselook",c.toggle_mouselook}});}
-void InRealmCompanionBridge::onTapPick(const MobileTapPickCommand&c){dispatch("tap_pick",{{"u",c.u},{"v",c.v}});}
-void InRealmCompanionBridge::onObjectAction(const MobileObjectActionCommand&c){dispatch("object_action",{{"object_id",c.object_id},{"action",c.action}});}
-void InRealmCompanionBridge::onSendChat(const MobileChatSendCommand&c){dispatch("send_chat",{{"channel",c.channel},{"target_id",c.target_id},{"text",c.text}});}
-void InRealmCompanionBridge::onToggleInRealm(bool b){dispatch("toggle_inrealm",{{"enabled",b}});} void InRealmCompanionBridge::onSetQuality(StreamQualityPreset p){dispatch("set_quality",{{"preset",toString(p)}});}
-void InRealmCompanionBridge::pushWorldState(const CompanionWorldState&s){if(mode_!=ViewerControlMode::MobileWebStream)return;send("world_state",{{"region",s.region},{"parcel",s.parcel},{"inrealm_active",s.inrealm_active},{"user_mode",s.user_mode},{"audio_stream_url",s.audio_stream_url}});}
-void InRealmCompanionBridge::pushChatEvent(const CompanionChatEvent&e){if(mode_!=ViewerControlMode::MobileWebStream)return;send("chat",{{"channel",e.channel},{"sender_id",e.sender_id},{"sender_name",e.sender_name},{"text",e.text},{"ts",e.ts}});}
-void InRealmCompanionBridge::pushRadarSnapshot(const std::vector<CompanionRadarEntry>&e){if(mode_!=ViewerControlMode::MobileWebStream)return;boost::json::array a;for(auto&v:e)a.push_back({{"avatar_id",v.avatar_id},{"name",v.name},{"pos",boost::json::array{v.pos[0],v.pos[1],v.pos[2]}},{"distance",v.distance}});send("radar",{{"entries",a}});}
-void InRealmCompanionBridge::pushPickResult(const CompanionPickResult&r){if(mode_!=ViewerControlMode::MobileWebStream)return;boost::json::array a;for(auto&v:r.actions)a.push_back(v);send("pick_result",{{"object_id",r.object_id},{"name",r.name},{"actions",a}});}
+
+namespace hybridworld::companion
+{
+namespace
+{
+constexpr std::size_t MAX_MESSAGE_BYTES = 16 * 1024;
+constexpr std::size_t MAX_CHAT_BYTES = 1024;
+constexpr std::size_t MAX_ID_BYTES = 64;
+constexpr double MAX_CAMERA_ANGLE_DELTA = 1.0;
+constexpr double MAX_CAMERA_ZOOM_DELTA = 5.0;
+
+bool number(const boost::json::object& object, const char* key, double& value)
+{
+    const auto* item = object.if_contains(key);
+    if (!item || !item->is_number())
+    {
+        return false;
+    }
+    value = item->to_number<double>();
+    return std::isfinite(value);
 }
+
+bool boolean(const boost::json::object& object, const char* key)
+{
+    const auto* item = object.if_contains(key);
+    return item && item->is_bool();
+}
+
+bool stringField(
+    const boost::json::object& object,
+    const char* key,
+    std::size_t max_bytes,
+    bool non_empty = false)
+{
+    const auto* item = object.if_contains(key);
+    if (!item || !item->is_string())
+    {
+        return false;
+    }
+    const auto& value = item->as_string();
+    return (!non_empty || !value.empty()) && value.size() <= max_bytes;
+}
+
+bool valid(std::string_view type, const boost::json::value& payload)
+{
+    if (!payload.is_object())
+    {
+        return false;
+    }
+
+    const auto& object = payload.as_object();
+    double x{}, y{}, z{};
+
+    if (type == "move")
+    {
+        return number(object, "x", x) && number(object, "y", y)
+            && x >= -1.0 && x <= 1.0 && y >= -1.0 && y <= 1.0
+            && boolean(object, "run") && boolean(object, "fly")
+            && boolean(object, "stand_up");
+    }
+
+    if (type == "camera")
+    {
+        return number(object, "delta_yaw", x)
+            && number(object, "delta_pitch", y)
+            && number(object, "delta_zoom", z)
+            && std::abs(x) <= MAX_CAMERA_ANGLE_DELTA
+            && std::abs(y) <= MAX_CAMERA_ANGLE_DELTA
+            && std::abs(z) <= MAX_CAMERA_ZOOM_DELTA
+            && boolean(object, "toggle_mouselook");
+    }
+
+    if (type == "tap_pick")
+    {
+        return number(object, "u", x) && number(object, "v", y)
+            && x >= 0.0 && x <= 1.0 && y >= 0.0 && y <= 1.0;
+    }
+
+    if (type == "object_action")
+    {
+        if (!stringField(object, "object_id", MAX_ID_BYTES, true)
+            || !stringField(object, "action", 16, true))
+        {
+            return false;
+        }
+        const auto& action = object.at("action").as_string();
+        return action == "touch" || action == "sit" || action == "pay";
+    }
+
+    if (type == "send_chat")
+    {
+        return stringField(object, "channel", 32)
+            && stringField(object, "target_id", MAX_ID_BYTES)
+            && stringField(object, "text", MAX_CHAT_BYTES, true);
+    }
+
+    if (type == "toggle_inrealm")
+    {
+        return boolean(object, "enabled");
+    }
+
+    if (type == "set_quality")
+    {
+        if (!stringField(object, "preset", 16, true))
+        {
+            return false;
+        }
+        const auto& preset = object.at("preset").as_string();
+        return preset == "480p24" || preset == "540p30"
+            || preset == "720p30" || preset == "idle5";
+    }
+
+    // Unknown command types are never forwarded to the Viewer adapter.
+    return false;
+}
+} // namespace
+
+InRealmCompanionBridge::InRealmCompanionBridge()
+{
+    handler_ = [](std::string_view type, const boost::json::value& payload)
+    {
+        InRealmCompanionSlAdapter::handleCommand(type, payload);
+    };
+}
+
+InRealmCompanionBridge& InRealmCompanionBridge::getInstance()
+{
+    static InRealmCompanionBridge bridge;
+    return bridge;
+}
+
+void InRealmCompanionBridge::setTransport(std::unique_ptr<ICompanionTransport> transport)
+{
+    transport_->stop();
+    owned_ = std::move(transport);
+    transport_ = owned_ ? owned_.get() : &null_;
+    transport_->setCommandHandler([this](auto type, const auto& payload)
+    {
+        dispatch(type, payload);
+    });
+}
+
+void InRealmCompanionBridge::setCommandHandler(CommandHandler handler)
+{
+    handler_ = std::move(handler);
+}
+
+bool InRealmCompanionBridge::startTransport(uint16_t port)
+{
+    return transport_->start(port);
+}
+
+void InRealmCompanionBridge::stopTransport()
+{
+    transport_->stop();
+    mode_ = ViewerControlMode::DesktopLocal;
+}
+
+void InRealmCompanionBridge::dispatch(
+    std::string_view type,
+    const boost::json::value& payload)
+{
+    if (isMobileStreamActive() && handler_ && valid(type, payload))
+    {
+        handler_(type, payload);
+    }
+}
+
+std::string InRealmCompanionBridge::serializeMessage(
+    std::string_view type,
+    const boost::json::value& payload)
+{
+    return boost::json::serialize(boost::json::object{
+        {"v", 1}, {"type", std::string(type)}, {"payload", payload}
+    });
+}
+
+bool InRealmCompanionBridge::parseMessage(
+    std::string_view wire,
+    std::string& type,
+    boost::json::value& payload)
+{
+    if (wire.empty() || wire.size() > MAX_MESSAGE_BYTES)
+    {
+        return false;
+    }
+
+    try
+    {
+        const auto message = boost::json::parse(wire);
+        if (!message.is_object())
+        {
+            return false;
+        }
+
+        const auto& object = message.as_object();
+        const auto* version = object.if_contains("v");
+        const auto* message_type = object.if_contains("type");
+        const auto* message_payload = object.if_contains("payload");
+
+        if (!version || !version->is_int64() || version->as_int64() != 1
+            || !message_type || !message_type->is_string()
+            || message_type->as_string().empty()
+            || message_type->as_string().size() > 32
+            || !message_payload)
+        {
+            return false;
+        }
+
+        type = message_type->as_string().c_str();
+        payload = *message_payload;
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
+bool InRealmCompanionBridge::handleIncomingJson(std::string_view wire)
+{
+    std::string type;
+    boost::json::value payload;
+    if (!parseMessage(wire, type, payload) || !valid(type, payload))
+    {
+        return false;
+    }
+
+    dispatch(type, payload);
+    return true;
+}
+
+void InRealmCompanionBridge::send(
+    std::string_view type,
+    const boost::json::value& payload)
+{
+    if (isMobileStreamActive())
+    {
+        transport_->sendJson(serializeMessage(type, payload));
+    }
+}
+
+void InRealmCompanionBridge::onMove(const MobileMoveCommand& command)
+{
+    dispatch("move", {{"x", command.x}, {"y", command.y},
+        {"run", command.run}, {"fly", command.fly}, {"stand_up", command.stand_up}});
+}
+
+void InRealmCompanionBridge::onCamera(const MobileCameraCommand& command)
+{
+    dispatch("camera", {{"delta_yaw", command.delta_yaw},
+        {"delta_pitch", command.delta_pitch}, {"delta_zoom", command.delta_zoom},
+        {"toggle_mouselook", command.toggle_mouselook}});
+}
+
+void InRealmCompanionBridge::onTapPick(const MobileTapPickCommand& command)
+{
+    dispatch("tap_pick", {{"u", command.u}, {"v", command.v}});
+}
+
+void InRealmCompanionBridge::onObjectAction(const MobileObjectActionCommand& command)
+{
+    dispatch("object_action", {{"object_id", command.object_id}, {"action", command.action}});
+}
+
+void InRealmCompanionBridge::onSendChat(const MobileChatSendCommand& command)
+{
+    dispatch("send_chat", {{"channel", command.channel},
+        {"target_id", command.target_id}, {"text", command.text}});
+}
+
+void InRealmCompanionBridge::onToggleInRealm(bool enabled)
+{
+    dispatch("toggle_inrealm", {{"enabled", enabled}});
+}
+
+void InRealmCompanionBridge::onSetQuality(StreamQualityPreset preset)
+{
+    dispatch("set_quality", {{"preset", toString(preset)}});
+}
+
+void InRealmCompanionBridge::pushWorldState(const CompanionWorldState& state)
+{
+    if (mode_ != ViewerControlMode::MobileWebStream) return;
+    send("world_state", {{"region", state.region}, {"parcel", state.parcel},
+        {"inrealm_active", state.inrealm_active}, {"user_mode", state.user_mode},
+        {"audio_stream_url", state.audio_stream_url}});
+}
+
+void InRealmCompanionBridge::pushChatEvent(const CompanionChatEvent& event)
+{
+    if (mode_ != ViewerControlMode::MobileWebStream) return;
+    send("chat", {{"channel", event.channel}, {"sender_id", event.sender_id},
+        {"sender_name", event.sender_name}, {"text", event.text}, {"ts", event.ts}});
+}
+
+void InRealmCompanionBridge::pushRadarSnapshot(const std::vector<CompanionRadarEntry>& entries)
+{
+    if (mode_ != ViewerControlMode::MobileWebStream) return;
+    boost::json::array array;
+    for (const auto& entry : entries)
+    {
+        array.push_back({{"avatar_id", entry.avatar_id}, {"name", entry.name},
+            {"pos", boost::json::array{entry.pos[0], entry.pos[1], entry.pos[2]}},
+            {"distance", entry.distance}});
+    }
+    send("radar", {{"entries", array}});
+}
+
+void InRealmCompanionBridge::pushPickResult(const CompanionPickResult& result)
+{
+    if (mode_ != ViewerControlMode::MobileWebStream) return;
+    boost::json::array actions;
+    for (const auto& action : result.actions) actions.push_back(action);
+    send("pick_result", {{"object_id", result.object_id},
+        {"name", result.name}, {"actions", actions}});
+}
+} // namespace hybridworld::companion
