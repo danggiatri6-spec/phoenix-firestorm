@@ -1,4 +1,5 @@
 #include "inrealm_companion_bridge.h"
+#include "inrealm_companion_sl_adapter.h"
 #include <boost/json.hpp>
 #include <boost/json/src.hpp>
 #include <cmath>
@@ -13,7 +14,7 @@ if(t=="object_action"){if(!str(o,"object_id",true)||!str(o,"action",true))return
 if(t=="send_chat")return str(o,"channel")&&str(o,"target_id")&&str(o,"text",true);
 if(t=="toggle_inrealm")return boo(o,"enabled");
 if(t=="set_quality"){if(!str(o,"preset",true))return false;auto p=o.at("preset").as_string();return p=="480p24"||p=="540p30"||p=="720p30"||p=="idle5";}return false;}}
-InRealmCompanionBridge::InRealmCompanionBridge()=default;
+InRealmCompanionBridge::InRealmCompanionBridge(){handler_=[](std::string_view t,const boost::json::value&p){InRealmCompanionSlAdapter::handleCommand(t,p);};}
 InRealmCompanionBridge& InRealmCompanionBridge::getInstance(){static InRealmCompanionBridge b;return b;}
 void InRealmCompanionBridge::setTransport(std::unique_ptr<ICompanionTransport> t){transport_->stop();owned_=std::move(t);transport_=owned_?owned_.get():&null_;transport_->setCommandHandler([this](auto t,const auto&p){dispatch(t,p);});}
 void InRealmCompanionBridge::setCommandHandler(CommandHandler h){handler_=std::move(h);} bool InRealmCompanionBridge::startTransport(uint16_t p){return transport_->start(p);} void InRealmCompanionBridge::stopTransport(){transport_->stop();mode_=ViewerControlMode::DesktopLocal;}
