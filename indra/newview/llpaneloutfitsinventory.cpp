@@ -57,11 +57,13 @@ static const std::string SAVE_BTN("save_btn");
 static LLPanelInjector<LLPanelOutfitsInventory> t_inventory("panel_outfits_inventory");
 
 LLPanelOutfitsInventory::LLPanelOutfitsInventory()
-    : mMyOutfitsPanel(nullptr)
+    : mAppearanceTabs(nullptr)
+    , mActivePanel(nullptr)
+    , mMyOutfitsPanel(nullptr)
+    , mOutfitGalleryPanel(nullptr)
     , mCurrentOutfitPanel(nullptr)
     , mCatalogPanel(nullptr)
-    , mActivePanel(nullptr)
-    , mAppearanceTabs(nullptr)
+    , mListCommands(nullptr)
     , mInitialized(false)
     , mGearMenu(nullptr)
     , mSortMenu(nullptr)
