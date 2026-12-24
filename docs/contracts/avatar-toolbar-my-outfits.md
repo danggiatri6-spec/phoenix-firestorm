@@ -30,6 +30,21 @@ Do not silently downgrade a full-look Outfit into a clothing-only set. If a nati
 
 **Animation/AO clarification:** AO configuration, animation overrides, gestures, expression settings and viewer-only controls are not automatically assumed to be part of the native SL Outfit folder. If the product later offers a “Complete Look + Behavior” preset, it must label those additional settings separately and preserve the distinction between native SL inventory outfit contents and viewer-local preferences.
 
+## Reuse the official Viewer Outfit Gallery implementation
+
+Do not treat the outfit preview as a newly invented generic folder-image feature. Second Life's official Viewer already documents a dedicated **Outfit Gallery** workflow attached to My Outfits, including per-outfit thumbnails, avatar snapshot capture, local image upload, and selecting an existing inventory texture/snapshot. The selected image is saved by SL as the outfit's folder thumbnail without using the ordinary paid texture-upload path.
+
+Implementation direction:
+
+- Audit Firestorm 7.2.5 for the existing My Outfits / Outfit Gallery floater, thumbnail picker, snapshot capture and inventory folder-image calls.
+- Preserve and reuse those native SL outfit-gallery paths wherever possible.
+- If the Firestorm fork is missing or behind the current official Viewer implementation, port the corresponding Linden Lab Viewer implementation and its required protocol/capability support; do not replace it with InRealm cloud storage or a custom UUID sidecar.
+- Keep **Avatar Welcome Pack** conceptually separate: it is a curated starter-avatar catalog/library. It can provide complete starter looks and pre-styled combinations, while **My Outfits** saves, previews and restores the resident's own complete looks.
+- My Outfits must support complete looks spanning body parts, shape, skin, hair, clothing, shoes and attachments. The Welcome Pack's sample outfits are examples/templates, not the definition or limit of an Outfit.
+- Maintain the native operations **Wear - Replace Current Outfit** and **Wear - Add to Current Outfit** with their existing SL semantics.
+
+Official behavior reference: Linden Lab's “Saving your avatar's appearance with outfits” knowledge-base article describes complete avatar appearance, link-based outfit contents, Outfit Gallery thumbnails, snapshot capture, local image upload, inventory texture selection, and replace/add operations.
+
 ## Save the current look as an outfit
 
 The primary action is **Save Current Outfit**. Create one native SL outfit folder/set using the Viewer’s existing outfit mechanism and inventory links; do not duplicate wearable asset payloads.
