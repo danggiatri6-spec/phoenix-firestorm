@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+import json
 import unittest
 import pathlib
 import subprocess
