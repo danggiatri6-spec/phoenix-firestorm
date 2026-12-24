@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import collections
 import json
 import os
 import fractions
@@ -33,6 +34,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 from dataclasses import dataclass
@@ -74,6 +76,47 @@ AUDIO_SAMPLE_RATE = 48000
 AUDIO_CHANNELS = 2
 AUDIO_SAMPLES_PER_FRAME = 960  # 20 ms at 48 kHz, as required by Opus/WebRTC
 AUDIO_BYTES_PER_FRAME = AUDIO_SAMPLES_PER_FRAME * AUDIO_CHANNELS * 2  # s16le
+
+# Application-level ping cadence; refreshed from gateway heartbeat_seconds.
+DEFAULT_HEARTBEAT_INTERVAL = 15.0
+
+
+class StderrDrain:
+    """Continuously consume an ffmpeg stderr pipe so it can never fill up.
+
+    Without a consumer the OS pipe buffer (~64 KiB on Linux) eventually fills
+    when ffmpeg logs warnings/errors, blocking ffmpeg's video stdout. A daemon
+    thread reads lines as they arrive and keeps only a bounded tail for
+    diagnostics (never unbounded memory growth).
+    """
+
+    def __init__(self, pipe: Any):
+        self.pipe = pipe
+        self._lines: collections.deque[str] = collections.deque(maxlen=50)
+        self.lines_read = 0
+        self._thread = threading.Thread(target=self._run, name="ffmpeg-stderr-drain", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def _run(self) -> None:
+        try:
+            for raw in iter(self.pipe.readline, b""):
+                if not raw:
+                    break
+                text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                self.lines_read += 1
+                self._lines.append(text[-500:])
+        except (ValueError, OSError):
+            # Pipe closed during stop().
+            pass
+
+    def tail(self) -> list[str]:
+        return list(self._lines)
+
+    def join(self, timeout: float = 1.0) -> None:
+        if self._thread.is_alive():
+            self._thread.join(timeout=timeout)
 
 
 class GatewayError(RuntimeError):
@@ -190,6 +233,7 @@ class ScreenCaptureTrack(MediaStreamTrack):
         self.spec = spec
         self.command = build_capture_command(spec)
         self._proc: subprocess.Popen[bytes] | None = None
+        self._stderr_drain: StderrDrain | None = None
         self._frame_index = 0
         self._started_at = 0.0
         self.frames_read = 0
@@ -207,6 +251,8 @@ class ScreenCaptureTrack(MediaStreamTrack):
             stderr=subprocess.PIPE,
             bufsize=self.spec.width * self.spec.height * 3,
         )
+        self._stderr_drain = StderrDrain(self._proc.stderr)
+        self._stderr_drain.start()
         self._started_at = time.monotonic()
         self.started_at = self._started_at
 
@@ -287,6 +333,8 @@ class ScreenCaptureTrack(MediaStreamTrack):
                         stream.close()
                     except Exception:
                         pass
+        if self._stderr_drain is not None:
+            self._stderr_drain.join(timeout=1.0)
         super().stop()
 
 
@@ -300,6 +348,7 @@ class AudioCaptureTrack(MediaStreamTrack):
         self.spec = spec
         self.command = build_audio_capture_command(spec)
         self._proc: subprocess.Popen[bytes] | None = None
+        self._stderr_drain: StderrDrain | None = None
         self._frame_index = 0
         self._started_at = 0.0
         self.frames_read = 0
@@ -316,6 +365,8 @@ class AudioCaptureTrack(MediaStreamTrack):
             stderr=subprocess.PIPE,
             bufsize=AUDIO_BYTES_PER_FRAME * 4,
         )
+        self._stderr_drain = StderrDrain(self._proc.stderr)
+        self._stderr_drain.start()
         self._started_at = time.monotonic()
 
     def _read_frame(self) -> bytes | None:
@@ -373,6 +424,8 @@ class AudioCaptureTrack(MediaStreamTrack):
                         stream.close()
                     except Exception:
                         pass
+        if self._stderr_drain is not None:
+            self._stderr_drain.join(timeout=1.0)
         super().stop()
 
 
@@ -422,7 +475,7 @@ class PeerSession:
         self.pc: RTCPeerConnection | None = None
         self.track: ScreenCaptureTrack | None = None
         self.audio_track: AudioCaptureTrack | None = None
-        self.preset = sidecar.preset
+        self.preset = sidecar.watcher_presets.get(watcher_id, sidecar.preset)
         self.state = "new"
         self.stats_task: asyncio.Task | None = None
 
@@ -553,6 +606,9 @@ class StreamSidecar:
     def __init__(self, args: argparse.Namespace):
         self.args = args
         self.preset = args.preset
+        self.watcher_presets: dict[str, str] = {}
+        self._heartbeat_interval = DEFAULT_HEARTBEAT_INTERVAL
+        self._last_ping_at = 0.0
         self.ice_servers: list[dict[str, Any]] = []
         self.session_id: str = ""
         self.publisher_token: str = ""
@@ -643,8 +699,9 @@ class StreamSidecar:
         peer = PeerSession(self, watcher_id)
         self.peers[watcher_id] = peer
         self.watchers_seen += 1
-        width, height, fps = resolve_preset(self.preset, self.args.size, self.args.fps)
-        self.emit("watcher_connected", watcher_id=watcher_id, preset=self.preset,
+        preset = self.watcher_presets.get(watcher_id, self.preset)
+        width, height, fps = resolve_preset(preset, self.args.size, self.args.fps)
+        self.emit("watcher_connected", watcher_id=watcher_id, preset=preset,
                   size=f"{width}x{height}@{fps}")
         try:
             await peer.start()
@@ -660,6 +717,10 @@ class StreamSidecar:
         payload = frame.get("payload") or {}
         if message_type == "hello_ok":
             self.ice_servers = payload.get("ice_servers") or []
+            hb = payload.get("heartbeat_seconds")
+            if isinstance(hb, (int, float)) and not isinstance(hb, bool) and hb > 0:
+                self._heartbeat_interval = max(5.0, min(30.0, float(hb) * 0.75))
+            self._last_ping_at = time.monotonic()
             self.emit("publisher_ready", session_id=self.session_id, status=payload.get("status"))
             return
         if message_type in {"error", "pong"}:
@@ -706,12 +767,14 @@ class StreamSidecar:
         if message_type == "set_quality":
             watcher_id = str(payload.get("from", ""))
             preset = str(payload.get("preset", ""))
-            applied = preset in PRESETS
+            applied = bool(watcher_id) and preset in PRESETS
             if applied:
-                self.preset = preset
+                # Quality is per watcher: changing A's preset never alters B's
+                # capture resolution, bitrate or peer session.
+                self.watcher_presets[watcher_id] = preset
             peer = self.peers.get(watcher_id)
             if peer is not None and applied:
-                # Re-negotiate with a fresh capture track at the new preset.
+                # Re-negotiate only this watcher's peer at its new preset.
                 await self.start_peer(watcher_id)
             await self.send({
                 "v": ENVELOPE_VERSION, "type": "set_quality_result",
@@ -720,6 +783,15 @@ class StreamSidecar:
             self.emit("quality_changed", watcher_id=watcher_id, preset=preset, applied=applied)
 
     # -- main loop --------------------------------------------------------
+
+    async def maybe_heartbeat(self, now: float | None = None) -> bool:
+        """Send an application ping so backend publisher presence TTL refreshes."""
+        now = time.monotonic() if now is None else now
+        if self._last_ping_at and now - self._last_ping_at < self._heartbeat_interval:
+            return False
+        self._last_ping_at = now
+        await self.send({"v": ENVELOPE_VERSION, "type": "ping", "payload": {}})
+        return True
 
     async def run(self) -> int:
         timeout = aiohttp.ClientTimeout(total=20)
@@ -756,6 +828,7 @@ class StreamSidecar:
                         except (NotImplementedError, RuntimeError):
                             pass
                     deadline = loop.time() + self.args.duration if self.args.duration else None
+                    self._last_ping_at = time.monotonic()
                     while not self.stop_event.is_set():
                         wait_for = 1.0
                         if deadline is not None:
@@ -766,6 +839,7 @@ class StreamSidecar:
                         try:
                             message = await ws.receive(timeout=wait_for)
                         except asyncio.TimeoutError:
+                            await self.maybe_heartbeat()
                             continue
                         if message.type == aiohttp.WSMsgType.TEXT:
                             try:

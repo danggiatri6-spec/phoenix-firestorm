@@ -35,8 +35,17 @@ Streaming Gateway  (inrealm2back: /api/v1/stream/...)   one-shot watch link -> p
   aiortc): enabled with `--audio pulse` on Linux or `--audio dshow
   --audio-device "<name>"` on Windows; `--audio lavfi` sends a 440 Hz self-test
   tone. Off by default (`--audio none`).
-- `set_quality` from the watch page re-negotiates a fresh capture track at the
-  requested Companion preset (`480p24` / `540p30` / `720p30`).
+- `set_quality` re-negotiates a fresh capture track at the requested Companion
+  preset (`480p24` / `540p30` / `720p30`) **only for the requesting watcher**:
+  each watcher keeps its own preset (`watcher_presets[watcher_id]`), new
+  watchers start on the session default (`--preset`), and `set_quality_result`
+  is addressed only to the requesting watcher.
+- Publisher sends periodic application `ping` frames (at 75% of the gateway's
+  `heartbeat_seconds`) so gateway presence TTL (including Redis publisher
+  keys in multi-worker mode) never expires while the sidecar is idle.
+- FFmpeg stderr pipes are drained continuously by a daemon `StderrDrain`
+  thread (bounded 50-line ring buffer for diagnostics), preventing the OS
+  stderr pipe buffer from filling and stalling video stdout.
 - On exit or remote close/revoke it stops capture, closes peers and closes the
   session on the gateway (revoking viewers if the session was closed locally).
 
@@ -93,10 +102,10 @@ Events are emitted as JSON lines on stdout: `ready` (with `watch_url`),
 `audio_frames_captured`/`audio_bytes_sent`/`audio_packets_sent`),
 `watcher_left`, `quality_changed`, `session_closed`, `summary`.
 
-The session quality preset caps what a watcher may request; audio, control and
-multi-watcher links are follow-up phases. A second watcher needs another
-ticket (`POST /api/v1/stream/sessions/{id}/view-tickets`) for the same session
-when `--max-watchers` > 1.
+Each watcher needs its own ticket (`POST /api/v1/stream/sessions/{id}/view-tickets`)
+when `--max-watchers` > 1. `--size`/`--fps` overrides still apply on top of
+per-watcher presets when explicitly set. Remote touch/control transport and
+QR rendering remain follow-up phases.
 
 ## Tests
 

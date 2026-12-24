@@ -172,5 +172,152 @@ class GatewayHelperTests(unittest.TestCase):
         self.assertEqual(parsed.size, "640x360")
 
 
+class PerWatcherQualityTests(unittest.TestCase):
+    def test_quality_change_is_isolated_per_watcher(self) -> None:
+        import asyncio
+
+        args = sidecar.parse_args([
+            "--owner-key", "k", "--preset", "540p30", "--source", "lavfi", "--max-watchers", "3",
+        ])
+        sc = sidecar.StreamSidecar(args)
+
+        class DummyWS:
+            closed = False
+
+            def __init__(self) -> None:
+                self.sent = []
+
+            async def send_str(self, text: str) -> None:
+                self.sent.append(sidecar.json.loads(text))
+
+        ws = DummyWS()
+        sc.ws = ws
+
+        async def scenario() -> None:
+            try:
+                # Watcher A joins at default 540p30, then A switches to 720p30.
+                await sc.handle_frame({"v": 1, "type": "watcher_joined", "payload": {"watcher_id": "wA"}})
+                peer_a_default = sc.peers["wA"]
+                await sc.handle_frame({"v": 1, "type": "set_quality", "payload": {"from": "wA", "preset": "720p30"}})
+                peer_a = sc.peers["wA"]
+                self.assertIsNot(peer_a, peer_a_default)
+                self.assertEqual(peer_a.preset, "720p30")
+                self.assertEqual((peer_a.track.spec.width, peer_a.track.spec.height), (1280, 720))
+
+                # Watcher B joins and explicitly chooses 480p24; A must be untouched.
+                await sc.handle_frame({"v": 1, "type": "watcher_joined", "payload": {"watcher_id": "wB"}})
+                peer_b = sc.peers["wB"]
+                await sc.handle_frame({"v": 1, "type": "set_quality", "payload": {"from": "wB", "preset": "480p24"}})
+                self.assertIs(sc.peers["wA"], peer_a)
+                self.assertEqual(sc.peers["wB"].preset, "480p24")
+                self.assertEqual((sc.peers["wB"].track.spec.width, sc.peers["wB"].track.spec.height), (854, 480))
+                self.assertEqual(sc.preset, "540p30")  # default preset itself unchanged
+
+                # New watcher C inherits the default, not B's last choice.
+                await sc.handle_frame({"v": 1, "type": "watcher_joined", "payload": {"watcher_id": "wC"}})
+                self.assertEqual(sc.peers["wC"].preset, "540p30")
+
+                # Invalid preset for B is rejected and B's peer is not restarted.
+                peer_b_after = sc.peers["wB"]
+                await sc.handle_frame({"v": 1, "type": "set_quality", "payload": {"from": "wB", "preset": "8k60"}})
+                self.assertIs(sc.peers["wB"], peer_b_after)
+                results = [f for f in ws.sent if f["type"] == "set_quality_result"]
+                self.assertEqual(results[-1]["payload"], {"to": "wB", "preset": "8k60", "applied": False})
+                # Results are addressed to the requesting watcher.
+                self.assertEqual(results[0]["payload"]["to"], "wA")
+            finally:
+                for peer in list(sc.peers.values()):
+                    await peer.stop()
+                sc.peers.clear()
+
+        asyncio.run(scenario())
+
+
+class StderrDrainTests(unittest.TestCase):
+    def test_drain_prevents_stderr_pipe_deadlock(self) -> None:
+        import subprocess
+
+        line_count = 20000
+        proc = subprocess.Popen(
+            [sys.executable, "-u", "-c",
+             f"import sys\nfor i in range({line_count}): sys.stderr.write('ffmpeg-warning-%06d-' % i + 'x'*400 + '\\n')\n"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        drain = sidecar.StderrDrain(proc.stderr)
+        drain.start()
+        self.assertEqual(proc.wait(timeout=15), 0)
+        drain.join(3.0)
+        proc.stdout.close()
+        proc.stderr.close()
+        self.assertEqual(drain.lines_read, line_count)
+        self.assertLessEqual(len(drain.tail()), 50)
+
+    def test_video_frames_still_flow_during_heavy_stderr_output(self) -> None:
+        import asyncio
+        import stat
+        import tempfile
+
+        spec = sidecar.CaptureSpec(source="lavfi", width=64, height=48, fps=30)
+        frame_size = spec.width * spec.height * 3 // 2
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_ffmpeg = Path(tmp) / "fake_ffmpeg"
+            fake_ffmpeg.write_text(
+                "#!" + sys.executable + "\n"
+                "import sys\n"
+                "for i in range(12000):\n"
+                "    sys.stderr.write('continuous ffmpeg error line %d ' % i + 'x'*200 + '\\n')\n"
+                "sys.stderr.flush()\n"
+                f"sys.stdout.buffer.write(bytes([128]) * {frame_size * 3})\n"
+                "sys.stdout.flush()\n",
+                encoding="utf-8",
+            )
+            fake_ffmpeg.chmod(fake_ffmpeg.stat().st_mode | stat.S_IEXEC)
+            spec.ffmpeg = str(fake_ffmpeg)
+            track = sidecar.ScreenCaptureTrack(spec)
+
+            async def read_two() -> list[int]:
+                try:
+                    first = await asyncio.wait_for(track.recv(), timeout=10)
+                    second = await asyncio.wait_for(track.recv(), timeout=10)
+                    return [first.width, second.height]
+                finally:
+                    track.stop()
+
+            self.assertEqual(asyncio.run(read_two()), [64, 48])
+            self.assertEqual(track.frames_read, 2)
+            self.assertIsNotNone(track._stderr_drain)
+            self.assertGreater(track._stderr_drain.lines_read, 0)
+
+
+class PublisherHeartbeatTests(unittest.TestCase):
+    def test_periodic_ping_and_hello_heartbeat_negotiation(self) -> None:
+        import asyncio
+
+        sc = sidecar.StreamSidecar(sidecar.parse_args(["--owner-key", "k", "--source", "lavfi"]))
+
+        class DummyWS:
+            closed = False
+
+            def __init__(self) -> None:
+                self.sent = []
+
+            async def send_str(self, text: str) -> None:
+                self.sent.append(sidecar.json.loads(text))
+
+        ws = DummyWS()
+        sc.ws = ws
+
+        async def run() -> None:
+            await sc.handle_frame({"v": 1, "type": "hello_ok", "payload": {"heartbeat_seconds": 20}})
+            self.assertAlmostEqual(sc._heartbeat_interval, 15.0)
+            base = sc._last_ping_at
+            self.assertFalse(await sc.maybe_heartbeat(base + 5))
+            self.assertEqual(ws.sent, [])
+            self.assertTrue(await sc.maybe_heartbeat(base + 16))
+            self.assertEqual(ws.sent[-1], {"v": 1, "type": "ping", "payload": {}})
+
+        asyncio.run(run())
+
+
 if __name__ == "__main__":
     unittest.main()

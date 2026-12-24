@@ -16,8 +16,9 @@ This document tracks the Viewer-side foundation separately from a working remote
 - **Phase 1-2 stream path (reference implementation, Linux/X11 verified only):**
   - External Sidecar `hybridworld/companion/sidecar/inrealm_stream_sidecar.py`: ffmpeg capture (`x11`/`gdigrab`/`lavfi`) -> aiortc VP8 -> WebRTC, publisher signaling client, session creation and one-shot watch ticket issuing. See its `README.md`.
   - Gateway contract `docs/contracts/mobile-web-stream-gateway-v1.md` (implemented in `inrealm2back`; phone player in `inrealm2front/web/watch/`).
-  - `set_quality` re-negotiation of the capture preset from the watch page.
+  - `set_quality` re-negotiation of the capture preset from the watch page; hardened on 2026-12-24 so quality is per-watcher state (one watcher's preset change never restarts or resizes another watcher's peer, and new watchers inherit the session default rather than the last requested preset).
   - Optional Opus audio track (`--audio lavfi|pulse|alsa|dshow`), 48 kHz stereo, tested end-to-end in headless Chrome with `--audio lavfi`; real microphone/system-audio capture not yet verified.
+  - Sidecar resilience hardening (unit-tested): FFmpeg stderr continuously drained by a bounded-buffer daemon thread to prevent stdout stalls; periodic publisher app-level `ping` keeps gateway/Redis publisher presence alive when no watchers are active.
   - `inrealm_companion_bridge.cpp` `pushPickResult` now passes `boost::json::string_view` so it compiles with Boost.JSON 1.75-1.83 headers.
   - Standalone Linux harness `tests/companion_standalone/run.sh` compiles and runs `tests/test_companion_interface.cpp` with an SL-adapter stub; it passed with g++ 11 / C++17 and Boost.JSON 1.83 headers (system Boost 1.74 lacks Boost.JSON).
 
