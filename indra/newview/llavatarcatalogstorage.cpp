@@ -10,8 +10,10 @@
 #include "llagent.h"
 #include "lldir.h"
 #include "llinventorymodel.h"
+#include "llfile.h"
 #include "llsdserialize.h"
 
+#include <cerrno>
 #include <fstream>
 
 bool LLAvatarCatalogStorage::getAccountScope(LLUUID& owner_id,
@@ -44,15 +46,30 @@ bool LLAvatarCatalogStorage::readDocument(LLSD& document)
         return false;
     }
 
-    std::ifstream input(filename.c_str(), std::ios::in | std::ios::binary);
-    if (!input.is_open())
+    // A missing file is a valid first-run state. Any other stat/open error
+    // must remain an error; treating it as an empty catalog could overwrite
+    // metadata after a temporary permissions or filesystem problem.
+    llstat file_status;
+    errno = 0;
+    if (LLFile::stat(filename, &file_status) != 0)
     {
+        if (errno != ENOENT)
+        {
+            return false;
+        }
+
         document = LLSD::emptyMap();
         document["version"] = 1;
         document["owner_id"] = owner_id;
         document["inventory_root_id"] = inventory_root_id;
         document["entries"] = LLSD::emptyArray();
         return true;
+    }
+
+    std::ifstream input(filename.c_str(), std::ios::in | std::ios::binary);
+    if (!input.is_open())
+    {
+        return false;
     }
 
     LLSD loaded;
@@ -94,7 +111,12 @@ bool LLAvatarCatalogStorage::writeDocument(const LLSD& document)
         return false;
     }
 
-    std::ofstream output(filename.c_str(), std::ios::out | std::ios::binary | std::ios::trunc);
+    // Write beside the destination, then replace it only after the complete
+    // XML document has been flushed successfully. This avoids truncating the
+    // last good catalog when serialization or disk I/O fails.
+    const std::string temporary_filename = filename + ".tmp";
+    std::ofstream output(temporary_filename.c_str(),
+                         std::ios::out | std::ios::binary | std::ios::trunc);
     if (!output.is_open())
     {
         return false;
@@ -102,7 +124,21 @@ bool LLAvatarCatalogStorage::writeDocument(const LLSD& document)
 
     LLSDSerialize::toPrettyXML(document, output);
     output.flush();
-    return output.good();
+    const bool write_succeeded = output.good();
+    output.close();
+    if (!write_succeeded || output.fail())
+    {
+        LLFile::remove(temporary_filename);
+        return false;
+    }
+
+    if (LLFile::rename(temporary_filename, filename) != 0)
+    {
+        LLFile::remove(temporary_filename);
+        return false;
+    }
+
+    return true;
 }
 
 bool LLAvatarCatalogStorage::load(LLSD& entries)
