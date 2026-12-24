@@ -58,6 +58,7 @@ void LLPanelAvatarCatalog::refreshStatus()
     // binding against the live SL Inventory every time the tab is opened so
     // deleted, moved to trash, or otherwise unavailable folders are not offered
     // as wearable catalog entries.
+    const LLUUID trash_id = gInventory.findCategoryUUIDForType(LLFolderType::FT_TRASH);
     S32 valid_outfits = 0;
     S32 unavailable_outfits = 0;
     for (S32 index = 0; index < entries.size(); ++index)
@@ -66,7 +67,10 @@ void LLPanelAvatarCatalog::refreshStatus()
         LLViewerInventoryCategory* category =
             outfit_id.isNull() ? nullptr : gInventory.getCategory(outfit_id);
 
-        if (category && category->getPreferredType() == LLFolderType::FT_OUTFIT)
+        const bool is_in_trash = category && trash_id.notNull() &&
+                                 gInventory.isObjectDescendentOf(outfit_id, trash_id);
+        if (category && category->getPreferredType() == LLFolderType::FT_OUTFIT &&
+            !is_in_trash)
         {
             ++valid_outfits;
         }
