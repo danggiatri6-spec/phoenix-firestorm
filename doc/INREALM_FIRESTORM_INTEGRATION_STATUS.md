@@ -67,7 +67,7 @@ The next safe step is to compile this branch in a Firestorm build environment, r
 - Added the persistent Boolean setting `InRealmCreatorMode`, defaulting to Player (`false`). This is deliberately separate from `ViewerRenderMode`, which continues to represent Standard SL versus InRealm scene rendering.
 - Added a Build-menu toggle for Creator mode using Firestorm's existing generic `CheckControl` / `ToggleControl` listeners. This provides a post-login mode state entry without changing authentication or requiring a relog.
 - Player mode is explicitly intended to retain the native appearance/outfit system, AO and animation playback, EEP environment/sky controls, audio/music, social features, movement, and InRealm scene playback.
-- Scope of this first slice: persisted mode state and UI toggle only. It does not yet gate Build tools, stop Creator background work, defer CEF, or claim a performance improvement. Those integrations must consume this setting in their actual entry points and lifecycle paths.
+- The initial mode-state commit only added persistence and the menu toggle. The subsequent Creator tool entry-point gate is documented below. Creator background work, CEF deferral, and measurable performance changes remain outstanding.
 
 
 ### Creator tool entry-point gate
