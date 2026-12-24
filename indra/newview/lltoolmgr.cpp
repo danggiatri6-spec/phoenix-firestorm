@@ -334,6 +334,10 @@ bool LLToolMgr::inEdit()
 
 bool LLToolMgr::canEdit()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return false;
+    }
 // [RLVa:KB] - Patch: RLVa-2.1.0
     return LLViewerParcelMgr::getInstance()->allowAgentBuild() && RlvActions::canBuild();
 // [/RLVa:KB]
@@ -342,11 +346,17 @@ bool LLToolMgr::canEdit()
 
 bool LLToolMgr::buildEnabledOrActive()
 {
-    return LLFloaterReg::instanceVisible("build") || canEdit();
+    return gSavedSettings.getBOOL("InRealmCreatorMode")
+        && (LLFloaterReg::instanceVisible("build") || canEdit());
 }
 
 void LLToolMgr::toggleBuildMode(const LLSD& sdname)
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        leaveBuildMode();
+        return;
+    }
 //  const std::string& param = sdname.asString();
 //
 //  LLFloaterReg::toggleInstanceOrBringToFront("build");
@@ -370,6 +380,8 @@ void LLToolMgr::toggleBuildMode(const LLSD& sdname)
 
 void LLToolMgr::enterBuildMode(bool verify_canedit /*=false*/)
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+        return;
     if (!gFloaterTools)
         return;
     if (!gFloaterTools->isShown())
