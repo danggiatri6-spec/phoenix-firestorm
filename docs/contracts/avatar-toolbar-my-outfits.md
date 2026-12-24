@@ -2,13 +2,19 @@
 
 Target branch: `migration/inrealm-firestorm-7.2.5`
 
-## Product behavior
+## Product decision
 
-The Avatar icon in the left-side floating/side panel opens **My Outfits**, a personal outfit-set library. Each saved outfit is a named, grouped, previewable set that can be worn again. Outfit preview thumbnails are stored in the InRealm cloud service so they can sync across the user's supported Viewer installs and appear in future web/mobile outfit galleries.
+**SL Inventory is the single source of truth for native SL outfits and their preview images. InRealm cloud is not required.**
+
+The Avatar icon in the left-side toolbar opens **My Outfits**, a gallery for native SL outfit folders. Outfit contents, folder identity, and folder image/thumbnail must use Linden Lab's Inventory capabilities. Do not build a parallel cloud outfit database or upload outfit assets to InRealm.
+
+Second Life Inventory supports images on inventory items and folders. The user can upload an image as a folder image or select an existing inventory texture/snapshot. Linden Lab documents that this inventory-preview feature has no L$ upload charge and supports images up to 256x256. The Viewer must use the native folder-image mechanism rather than inventing a texture UUID sidecar or placing a fake preview item inside the outfit folder.
 
 ## Save the current look as an outfit
 
-The primary action is **Save Current Outfit**. Snapshot the currently worn appearance into one outfit folder/set using inventory links or the viewer's native outfit mechanism (do not duplicate asset payloads). Include all currently worn/equipped appearance items supported by the native inventory system:
+The primary action is **Save Current Outfit**. Create one native SL outfit folder/set using the Viewer’s existing outfit mechanism and inventory links; do not duplicate wearable asset payloads.
+
+Include all currently worn/equipped appearance items supported by the native inventory system:
 
 - Shape/body shape and body appearance settings
 - Skin, tattoos, universal layers, body/face details and other worn texture layers
@@ -16,149 +22,86 @@ The primary action is **Save Current Outfit**. Snapshot the currently worn appea
 - Clothing across all wearable layers and garment types
 - Shoes, socks, gloves and other footwear/accessory wearables
 - Attachments and worn accessories
-- Any additional wearable type recognized by the viewer at save time
+- Any additional wearable type recognized by the Viewer at save time
 
-Preserve item links, permissions, asset references and the native replace/attach/detach behavior. Never silently omit a worn item: show an item-count summary and any unsupported or no-copy item warning before saving. Saving an outfit must not unexpectedly change the avatar's current appearance.
+Preserve item links, permissions, asset references and native wear/replace behavior. Never silently omit a worn item: show an item-count summary and any unsupported or no-copy item warning before saving. Saving an outfit must not unexpectedly change the avatar's current appearance.
 
-## Outfit metadata
+## Native folder image / preview
 
-Every saved set has editable metadata:
+Use the SL Inventory folder-image feature for each outfit folder:
 
-- **Name** — user-defined
-- **Group** — user-defined category; create, rename and move between groups; support an uncategorized group
-- **Preview image** — user-selected image or a captured avatar preview; change or clear it later
-- **Contents** — inspect the saved component list and optionally update from current wear
-- **Cloud sync status** — local thumbnail pending upload, uploaded, or upload error
+- **Capture preview**: allow the user to capture the current avatar appearance and use that image as the outfit folder image.
+- **Upload preview**: allow selecting a local image and assigning it through the native folder-image UI/API.
+- **Choose existing texture**: allow selecting an existing SL Inventory texture or snapshot as the folder image.
+- **Change / clear**: allow replacing or clearing the folder image without changing outfit contents.
+- **Display**: My Outfits gallery reads the folder image from SL Inventory and renders it as the outfit card thumbnail.
+- **Cross-device**: the folder image association is stored by SL Inventory; another compatible Viewer logged into the same SL account can retrieve it.
+- **Size and fee**: follow Linden Lab's documented inventory-preview limits and fee behavior. The documented maximum is 256x256 and the inventory-preview image operation has no L$ upload charge. Do not route this operation through the general paid texture-upload workflow or claim it is an ordinary user texture upload.
 
-Metadata should remain linked to the native inventory outfit/folder using a stable outfit identifier plus inventory folder UUID where available. Name/group/thumbnail metadata must not rely only on mutable folder display names.
+Do not store the preview only in local preferences, an InRealm API, a local sidecar file, an inventory item inserted into the outfit folder, or an undocumented UUID mapping. Do not add an extra texture item to the outfit contents merely to represent the folder image.
 
-## InRealm cloud preview image storage
+Compatibility must be explicit: the folder image is SL-native inventory metadata, but it is displayed only by Viewers that implement the Inventory Item Preview / folder-image capability. If another Viewer does not support that capability, the outfit itself remains usable; the absence of a thumbnail in that Viewer is not data loss.
 
-Store **only the outfit thumbnail/preview image and non-sensitive display metadata** on InRealm servers. Do not upload SL clothing, skin, shape, texture assets, attachment contents, inventory exports, asset UUID lists or other wearable payloads to the cloud as part of thumbnail sync.
+## Outfit metadata and organization
 
-Suggested API contract (versioned, authenticated, user-scoped):
+- **Name** — use the native SL inventory folder name.
+- **Group/category** — use native subfolders under the Outfits folder where practical. Do not require a cloud-only category database.
+- **Preview image** — use the native SL inventory folder image.
+- **Contents** — inspect the native outfit folder and its links.
+- **Stable identity** — use the SL inventory folder UUID while available; never identify an outfit by display name alone.
+- **Local cache** — cache thumbnails and parsed card data locally for responsiveness, but treat SL Inventory as authoritative and refresh after inventory changes.
 
-- Upload/replace preview: `PUT /api/v1/users/me/outfits/{outfit_id}/preview`
-- Read preview/metadata: `GET /api/v1/users/me/outfits/{outfit_id}`
-- Delete preview: `DELETE /api/v1/users/me/outfits/{outfit_id}/preview`
-- List cloud-backed outfit cards: `GET /api/v1/users/me/outfits`
-
-Use private object storage (e.g. S3-compatible storage/R2) with opaque object keys; access via authenticated API or short-lived signed URLs, never public bucket listing. Validate MIME type, file signature, pixel dimensions and upload size; re-encode to a safe thumbnail format and strip EXIF/location metadata. Generate a small gallery thumbnail and optionally keep a user-approved higher-resolution preview. Enforce per-user quota and rate limits.
-
-The Viewer should upload only after the user confirms cloud sync, show progress/error/retry, and retain a local cached thumbnail for offline viewing. A cloud failure must not prevent saving or wearing the outfit locally. User can disable sync, delete a cloud image, or request account data deletion. Do not expose private outfit previews to other users unless the owner explicitly shares them.
+If a user wants richer tags, notes, or sorting that SL Inventory cannot represent, keep those as optional local-only metadata with export/import support. They must not be necessary to find, preview, or wear the outfit on another device.
 
 ## My Outfits panel
 
-Opening the left-panel Avatar icon shows a gallery/list with:
+Opening the left-side Avatar icon shows a gallery/list with:
 
-- Group navigation and group filtering
-- Outfit cards with preview, name and group
-- Wear / replace current outfit, edit metadata, update from current wear, duplicate set, delete set
+- Outfit cards with native folder image, name and folder path/group
+- Folder navigation and group filtering
+- Wear / replace current outfit, edit name, change image, update from current wear, duplicate set, delete set
 - Detail view listing Shape, Skin, texture layers, Hair, Clothes, Shoes, Accessories, Attachments and other worn items
 - Empty-state action to save the current look
-- Cloud sync badge and preview upload/retry action
+- Loading, missing-item and inventory-fetch states
 
 Wear action must use normal SL inventory permissions and native outfit-change flow. Display progress and failure reasons; do not bypass permissions or force-copy assets. Confirm destructive deletion and warn when a saved set references missing inventory items.
 
-## UX and compatibility
+## SL-native ownership and cloud independence
 
-- Keep the left-side Avatar icon as the entry point; tooltip and accessible label: **My Outfits**.
-- Preserve the existing Avatar/Appearance and Inventory workflows; this gallery is an outfit-set layer, not a replacement for inventory.
-- Player mode can browse, save, preview and wear outfits. Creator-only build/edit tools remain gated separately.
-- Persist custom preview, name and group across restart and inventory refresh.
-- Preview images should be user supplied or locally captured; validate supported image formats and reasonable dimensions.
-- Keep SL-native outfit behavior and InRealm avatar extensions compatible; include custom skin/UV overlay references in the local outfit manifest where those extensions are active.
+- SL Inventory is authoritative for wearable assets, outfit folders, folder images, item permissions and asset availability.
+- Saving, renaming, grouping by inventory folders, updating or re-wearing an existing outfit must not upload the underlying wearable assets again.
+- Setting an outfit folder image must use the SL inventory-preview feature and its documented fee behavior.
+- No InRealm account, API, database, object storage, or network connection may be required to save, view, change, or wear a native SL outfit.
+- InRealm must not re-host, mirror, proxy-download or redistribute SL asset payloads.
+- If SL Inventory is temporarily unavailable, show cached cards as stale/read-only where possible; do not claim that an offline change has synchronized.
+- Cloud outage, DNS failure, account logout from InRealm, or permanent shutdown of InRealm services must not affect native outfit operations.
+
+## InRealm-specific appearance extensions
+
+If InRealm-only custom appearance layers are active, keep their references in a separate local manifest or an explicitly user-exportable package. Do not silently encode InRealm-only assets as native SL wearable assets or imply that standard SL Viewers can render them.
 
 ## Acceptance criteria
 
-1. Save Current Outfit creates one reusable set containing all supported currently worn items, including shape, skin, clothing, shoes and attachments.
-2. User can set/edit outfit name, preview image and group independently.
-3. Preview upload/sync is authenticated, private by default, and works across supported Viewer installs.
-4. Grouped outfit cards remain visible after restart and can be filtered by group.
-5. Wearing a set restores its saved appearance through native inventory permission and attachment flows.
-6. Item detail view makes omissions or missing inventory references visible.
-7. Saving metadata or preview never changes the currently worn avatar.
-8. No SL asset payloads or inventory item UUID manifests are uploaded; cloud stores thumbnails and minimal user-owned metadata only.
-9. Cloud outage does not block local outfit saving, browsing or wearing.
-10. Owner can remove cloud preview and disable sync; private previews are never public by default.
-
-## Implementation note
-
-This document defines the requested behavior and acceptance contract. It is not a claim that the UI, InRealm API, storage integration or outfit-wear integration is already implemented or build-verified.
-
-
-## Native outfit ownership and no-cost save path
-
-The outfit set itself is a **viewer-side organization of SL inventory references**, not a new paid SL asset upload. Saving the current look must use the SL-native outfit/folder/link workflow and must not upload texture, mesh, skin, shape or clothing payloads again. Creating, naming, grouping or updating the outfit metadata is not an SL asset upload operation and must not trigger an SL upload fee.
-
-- **SL Inventory is authoritative** for wearable assets, item permissions, asset availability and native wear/replace behavior.
-- The native outfit folder/set stores the inventory references needed to restore the look. Prefer inventory links where supported; do not create duplicate asset payloads.
-- **InRealm cloud is a companion metadata/preview service**, not an asset host for SL wearables. It may store user-defined outfit name, group, preview thumbnail, opaque outfit record ID and sync timestamps/status.
-- Do not send inventory item UUID lists, asset UUIDs, asset payloads, exported inventory archives or permission-bearing inventory details to InRealm cloud.
-- If a cloud record cannot be resolved to the user's current SL inventory outfit, show “Inventory outfit not found / relink required”; never fabricate assets or silently claim the outfit can be worn.
-- Across devices, resolve cloud metadata against the authenticated user's SL inventory using a local mapping or supported native outfit identifier. If identifiers differ or are unavailable, offer a user-confirmed relink by selecting the corresponding local outfit folder. Avoid fuzzy auto-matching that could apply the wrong appearance.
-- Cloud metadata/preview sync must not be required to save, edit, browse or wear a native outfit. Local/native actions remain available offline; queue metadata sync and show pending/error status.
-- Updating an outfit from current wear updates the native outfit references and metadata only; it does not re-upload the underlying SL textures or wearables.
-- Preview screenshot upload is a separate optional cloud operation and must never be confused with uploading an SL texture asset.
-
-## Sync and conflict behavior
-
-- Local native inventory changes take precedence for the actual wearable contents; cloud sync never overwrites SL inventory.
-- Name/group/preview metadata uses a per-outfit revision or updated-at value. If edits conflict across devices, keep the native outfit untouched and show a metadata conflict resolution choice (keep this device / use cloud metadata).
-- Deleting a cloud card or preview must not delete the SL inventory outfit. Deleting the native outfit must not automatically erase cloud metadata unless the user confirms removal of the linked cloud card.
-- Cloud account disconnect, API errors or quota exhaustion must not block native outfit operations.
-- Clearly label the separate actions: **Save SL Outfit** (native inventory, no asset upload), **Sync Preview & Details** (optional InRealm cloud metadata/thumbnail sync), and **Upload SL Asset** (only when user explicitly chooses an SL asset upload flow).
+1. Save Current Outfit creates one reusable native SL outfit folder containing all supported currently worn items through native links/references.
+2. Save/update/wear does not re-upload wearable texture, mesh, skin, shape or clothing payloads.
+3. User can assign a captured image, local image or existing inventory texture as the native folder image.
+4. Folder image is stored and retrieved through SL Inventory, not InRealm cloud or a local-only mapping.
+5. Outfit folder image and outfit contents are available after logging into the same SL account from another compatible Viewer/device.
+6. Gallery displays the native folder image and gracefully handles missing/unsupported previews.
+7. User can change or clear the folder image without changing outfit contents.
+8. Wearing a set restores its saved appearance through native inventory permission and attachment flows.
+9. Item detail view makes omissions, missing inventory references and permission limitations visible.
+10. With InRealm APIs unreachable or permanently removed, native outfit save, browse, preview and wear remain functional when SL services are available.
 
 ## Implementation sequence
 
-1. Inventory/Viewer layer: create and restore native outfit references, detect worn items, surface unsupported/missing/no-copy constraints.
-2. Local metadata layer: outfit stable local key, custom name/group, preview path and inventory-folder association; persist through restart.
-3. Optional InRealm sync: authenticated metadata + preview API, private storage, queued retry and conflict UI.
-4. Gallery UX: Avatar toolbar entry, grouped cards, detail/inspect, wear/update/duplicate/delete and sync status.
-5. Validation: test no asset upload calls during Save SL Outfit; offline save/wear; account inventory refresh; missing item and permission cases; preview sync failure/retry; cross-device relink.
+1. Audit the Firestorm 7.2.5 source for existing Inventory Item Preview / folder-image support and identify the native model, capability and UI entry points.
+2. Reuse the native folder-image implementation where present; if missing, port the smallest compatible implementation from the corresponding Linden Lab Viewer code without changing SL inventory semantics.
+3. Connect My Outfits cards to the native outfit folder UUID and folder image; do not create a parallel thumbnail service.
+4. Add avatar capture as a source for the native folder-image picker, respecting its size and format limits.
+5. Test across two clean Viewer installs on the same SL account: assign image on one, relog on the other, confirm the image and outfit contents are visible.
+6. Test folder image replacement/clear, existing inventory texture selection, no-mod outfit contents, missing assets, offline SL, and InRealm cloud disabled.
 
-## Explicit fee boundary
+## Implementation status
 
-This feature must not advertise “cloud storage avoids SL upload fees” for assets that still need to be uploaded to SL. It can accurately advertise: **“Save and organize SL-native outfits without re-uploading the outfit's existing assets; optionally sync outfit names, groups and preview images through InRealm.”**
-
-
-## Long-term texture and wearable asset strategy
-
-Use a **SL-native-first asset strategy** for avatar appearance in SL regions. Existing SL inventory textures, skins, shapes, clothing and attachments remain the preferred source whenever the user is wearing SL-native content. InRealm must not re-host, mirror, proxy-download or redistribute SL asset payloads as a way to avoid SL upload fees or asset permissions.
-
-### Asset source tiers
-
-1. **SL-native inventory assets — default for SL mode**
-   - Reuse assets already present in the user's SL inventory and the viewer's normal authenticated asset-fetch/render path.
-   - Outfit save/update/wear stores or resolves native inventory links; it never re-uploads the referenced texture.
-   - Purchased or creator-provided SL wearables can be reused across outfits according to SL permissions.
-   - A new user-created texture that must become an SL inventory asset still follows the official SL upload path and its applicable fee/account rules.
-
-2. **InRealm-owned custom assets — optional extension**
-   - Only use for InRealm-specific scenes/avatar rendering or explicitly supported custom overlay features that do not claim to be native SL inventory assets.
-   - Store only user-supplied or properly licensed files, with private per-user access, quotas, deletion/export controls and clear ownership/permission declarations.
-   - Do not imply that an InRealm-hosted texture automatically becomes visible to standard SL viewers or can be worn as a native SL skin.
-   - Do not copy SL-fetched textures into InRealm storage. Do not use asset UUIDs as public URLs or assume UUID knowledge grants access.
-
-3. **Cross-mode compatibility**
-   - Keep a source/type marker in local viewer state (e.g. SL inventory wearable vs InRealm custom overlay) so rendering and export behavior remain explicit.
-   - SL mode resolves SL assets only through supported SL viewer asset services and permissions.
-   - InRealm custom overlays are rendered only through the InRealm extension path and are not silently injected into native SL wearables.
-   - Web/mobile clients may show the outfit preview and metadata, but must not promise full-resolution SL wearable rendering unless a separately authorized, supported asset-delivery mechanism exists.
-
-### Cost and user messaging
-
-- Saving, grouping, renaming or re-wearing an existing SL outfit does not itself incur a texture upload fee.
-- Reusing an already-uploaded SL texture does not require another upload.
-- Uploading a newly created texture to SL may incur a fee according to current Linden Lab membership and resolution pricing; show the SL upload confirmation/price through the native upload flow.
-- InRealm cloud preview storage is separate from SL texture upload and must never be described as a way to bypass SL fees.
-- Prefer reusing existing SL content and avoiding duplicate uploads. Do not make InRealm promise unlimited free texture hosting; any InRealm custom asset storage must have a sustainable quota or paid plan.
-
-### Acceptance criteria for asset-source separation
-
-1. Existing SL skin/texture assets render through the normal SL viewer asset path without a second upload.
-2. Saving or switching outfits causes no texture-upload request.
-3. New SL texture uploads remain explicit user actions and display the official fee confirmation.
-4. InRealm custom textures are clearly marked as InRealm-only unless a supported native SL import path is completed.
-5. No SL asset payload is copied into InRealm cloud storage or exposed through a public URL.
-6. Web/mobile gallery previews remain available without exposing underlying SL inventory assets.
+This file is a product/architecture contract. It does not claim that the folder-image UI, avatar capture integration, or My Outfits gallery changes are implemented or build-verified.
