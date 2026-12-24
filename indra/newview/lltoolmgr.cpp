@@ -252,6 +252,20 @@ LLToolset* LLToolMgr::getCurrentToolset()
 
 void LLToolMgr::setCurrentTool( LLTool* tool )
 {
+    // Player mode is read-only for world authoring. Enforce this at the
+    // central tool assignment point so menu, shortcut, toolbar, and direct
+    // toolset selection paths cannot activate an editing tool accidentally.
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode")
+        && (tool == LLToolCompTranslate::getInstance()
+            || tool == LLToolCompCreate::getInstance()
+            || tool == LLToolBrushLand::getInstance()
+            || tool == LLToolFace::getInstance()
+            || tool == LLToolFocus::getInstance()
+            || tool == LLToolSelectLand::getInstance()))
+    {
+        tool = LLToolPie::getInstance();
+    }
+
     if (mTransientTool)
     {
         mTransientTool = NULL;
