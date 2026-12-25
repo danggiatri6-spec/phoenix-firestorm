@@ -115,6 +115,7 @@ private:
 
     void updateViewerHudBanner(const InRealmHudBannerState& state);
     std::vector<std::pair<std::string, std::string>> buildSlIdentityHeaders() const;
+    void validateViewerSessionAsync();
     void fetchInventoryAsync();
     void fetchParcelInstancesAsync(const std::string& parcel_uuid);
     void syncNativeOceanHeight();
@@ -130,7 +131,9 @@ private:
     std::string gateway_token_;
     LLUUID self_avatar_id_;
     std::string sl_username_;
-    std::string viewer_secret_;
+    std::string viewer_session_token_;
+    bool viewer_session_valid_{false};
+    uint64_t viewer_session_request_generation_{0};
     std::string active_parcel_uuid_;
     mutable std::mutex inventory_mtx_;
     std::vector<InRealmInventoryEntry> inventory_items_;
