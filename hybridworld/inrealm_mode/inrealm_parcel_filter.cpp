@@ -13,8 +13,9 @@ bool InRealmParcelFilter::isInsideActiveParcel(int32_t local_id, const std::stri
     if (config_.active_parcel_local_id >= 0) {
         return config_.active_parcel_local_id == local_id;
     }
-    // Fail-open only if the active parcel identity itself has not been resolved yet
-    return true;
+    // Privacy boundary: unresolved parcel identity must never expose the
+    // surrounding SL world. The caller keeps the local avatar/HUD exceptions.
+    return false;
 }
 
 bool InRealmParcelFilter::shouldRenderSlObject(
