@@ -26,6 +26,7 @@
 
 #include "llviewerprecompiledheaders.h"
 #include "llviewerwindow.h"
+#include "../../hybridworld/inrealm_mode/inrealm_mode_controller.h"
 
 
 // system library includes
@@ -2407,8 +2408,7 @@ void LLViewerWindow::initWorldUI()
     // Force gFloaterWorldMap to initialize
     LLFloaterReg::getInstance("world_map");
 
-    // Force gFloaterTools to initialize
-    LLFloaterReg::getInstance("build");
+    // Build tools are created on demand when Creator mode is first used.
 
     // <FS:Ansariel> Improved menu and navigation bar
     //LLNavigationBar* navbar = LLNavigationBar::getInstance();
@@ -2646,6 +2646,9 @@ void LLViewerWindow::shutdownViews()
 
 void LLViewerWindow::shutdownGL()
 {
+    // Release InRealm-owned GL objects while the viewer context is still current.
+    hybridworld::inrealm::releaseInRealmGpuResources();
+
     //--------------------------------------------------------
     // Shutdown GL cleanly.  Order is very important here.
     //--------------------------------------------------------

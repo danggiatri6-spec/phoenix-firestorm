@@ -28,6 +28,7 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "fsnearbychathub.h"
+#include "../../hybridworld/inrealm_mode/inrealm_sl_host_bridge.h"
 
 #include "chatbar_as_cmdline.h"
 #include "fscommon.h"
@@ -103,6 +104,31 @@ void really_send_chat_from_viewer(const std::string& utf8_out_text, EChatType ty
 
 void send_chat_from_viewer(std::string utf8_out_text, EChatType type, S32 channel)
 {
+    // Local operator bridge commands ("/inrealm ..." on channel 0 or channel 88 input)
+    // are handled locally and never broadcast to nearby chat or SL network.
+    // Remote mobile chat (InRealmCompanionSlAdapter::sendChat) rejects leading '/' so
+    // a phone user cannot invoke these local admin/viewer commands.
+    // Channel 0 "/inrealm" must also work before singleton creation (do not gate solely on instanceExists).
+    static auto is_inrealm_slash_cmd = [](const std::string& t) -> bool {
+        const std::size_t p = t.find_first_not_of(" \t");
+        if (p == std::string::npos || t.size() - p < 8) return false;
+        const char* want = "/inrealm";
+        for (int i = 0; i < 8; ++i)
+        {
+            char ch_c = t[p + i];
+            if (ch_c >= 'A' && ch_c <= 'Z') ch_c = static_cast<char>(ch_c - 'A' + 'a');
+            if (ch_c != want[i]) return false;
+        }
+        return true;
+    };
+    if (type == CHAT_TYPE_NORMAL && (channel == 0 || channel == 88)
+        && (hybridworld::inrealm::InRealmSlHostBridge::instanceExists()
+            || (channel == 0 && is_inrealm_slash_cmd(utf8_out_text)))
+        && hybridworld::inrealm::InRealmSlHostBridge::instance().handleChatCommand(utf8_out_text, channel))
+    {
+        return;
+    }
+
     // Only process chat messages (ie not CHAT_TYPE_START, CHAT_TYPE_STOP, etc)
     if ( (rlv_handler_t::isEnabled()) && ( (CHAT_TYPE_WHISPER == type) || (CHAT_TYPE_NORMAL == type) || (CHAT_TYPE_SHOUT == type) ) )
     {

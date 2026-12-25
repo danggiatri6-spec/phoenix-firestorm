@@ -574,6 +574,16 @@ void LLMaterialEditor::onClickCloseBtn(bool app_quitting)
     }
 }
 
+void LLMaterialEditor::onOpen(const LLSD& key)
+{
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        closeFloater();
+        return;
+    }
+    LLPreview::onOpen(key);
+}
+
 void LLMaterialEditor::onClose(bool app_quitting)
 {
     if (mSelectionUpdateSlot.connected())
@@ -1921,6 +1931,11 @@ void LLMaterialEditor::uploadMaterialFromModel(
     S32 index,
     const LLUUID& dest)
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return;
+    }
+
     if (index < 0 || !LLMaterialEditor::capabilitiesAvailable())
     {
         return;
@@ -1950,6 +1965,11 @@ void LLMaterialEditor::uploadMaterialFromModel(
 
 void LLMaterialEditor::loadMaterialFromFile(const std::string& filename, S32 index, const LLUUID& dest_folder)
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return;
+    }
+
     LL_PROFILE_ZONE_SCOPED_CATEGORY_UI;
 
     tinygltf::TinyGLTF loader;
@@ -2066,6 +2086,11 @@ void LLMaterialEditor::updateLive()
 
 void LLMaterialEditor::loadLive()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return;
+    }
+
     LLMaterialEditor* me = (LLMaterialEditor*)LLFloaterReg::getInstance("live_material_editor");
     if (me)
     {
@@ -2281,6 +2306,11 @@ bool can_use_objects_material(LLSelectedTEGetMatData& func, const std::vector<Pe
 
 bool LLMaterialEditor::canModifyObjectsMaterial()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return false;
+    }
+
     LLSelectedTEGetMatData func(true);
     LLPermissions permissions;
     LLViewerInventoryItem* item_out;
@@ -2289,6 +2319,11 @@ bool LLMaterialEditor::canModifyObjectsMaterial()
 
 bool LLMaterialEditor::canSaveObjectsMaterial()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return false;
+    }
+
     LLSelectedTEGetMatData func(true);
     LLPermissions permissions;
     LLViewerInventoryItem* item_out;
@@ -2899,6 +2934,11 @@ void LLMaterialEditor::setFromGltfMetaData(const std::string& filename, const ti
 // </FS:Zi>
 void LLMaterialEditor::importMaterial(const LLUUID dest_folder)
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return;
+    }
+
     LLFilePickerReplyThread::startPicker(
         [dest_folder](const std::vector<std::string>& filenames, LLFilePicker::ELoadFilter load_filter, LLFilePicker::ESaveFilter save_filter)
             {
@@ -3200,6 +3240,11 @@ private:
 
 void LLMaterialEditor::applyToSelection()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return;
+    }
+
     if (!mIsOverride)
     {
         // Only apply if working with 'live' materials
@@ -3837,6 +3882,11 @@ void LLMaterialEditor::loadDefaults()
 
 bool LLMaterialEditor::capabilitiesAvailable()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return false;
+    }
+
     const LLViewerRegion* region = gAgent.getRegion();
     if (!region)
     {

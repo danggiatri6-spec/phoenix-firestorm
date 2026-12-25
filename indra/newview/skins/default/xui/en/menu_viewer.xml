@@ -1757,6 +1757,16 @@
      tear_off="true"
      visible="true">
        <menu_item_check
+         label="Creator Mode"
+         name="Creator Mode">
+         <menu_item_check.on_check
+          function="CheckControl"
+          parameter="InRealmCreatorMode" />
+         <menu_item_check.on_click
+          function="InRealm.ToggleCreatorMode" />
+       </menu_item_check>
+       <menu_item_separator />
+       <menu_item_check
          label="Build"
          name="Show Build Tools"
          shortcut="control|B">
@@ -5206,9 +5216,10 @@
          name="DevelopTerrain"
          tear_off="true">
             <menu_item_call
-              enabled="true"
               label="Rebuild Terrain"
               name="Rebuild Terrain">
+              <menu_item_call.on_enable
+               function="EnableTerrainLocalPaintMap"/>
               <menu_item_call.on_click
                function="Advanced.RebuildTerrain" />
             </menu_item_call>
@@ -5224,9 +5235,10 @@
                function="Advanced.TerrainCreateLocalPaintMap" />
             </menu_item_call>
             <menu_item_call
-              enabled="true"
               label="Delete Local Paintmap"
               name="Delete Local Paintmap">
+              <menu_item_call.on_enable
+               function="EnableTerrainLocalPaintMap"/>
               <menu_item_call.on_click
                function="Advanced.TerrainDeleteLocalPaintMap" />
             </menu_item_call>

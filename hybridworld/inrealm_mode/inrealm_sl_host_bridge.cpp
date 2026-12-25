@@ -1,5 +1,6 @@
 #include "llviewerprecompiledheaders.h"
 #include "inrealm_sl_host_bridge.h"
+#include "inrealm_asset_limits_policy.h"
 
 #include "llagent.h"
 #include "llavatarnamecache.h"
@@ -8,6 +9,7 @@
 #include "llcorehttputil.h"
 #include "llcoros.h"
 #include "llenvironment.h"
+#include "lldir.h"
 #include "llgl.h"
 #include "llglslshader.h"
 #include "llnotificationsutil.h"
@@ -16,6 +18,16 @@
 #include "llsurface.h"
 #include "lluri.h"
 #include "llviewercontrol.h"
+#include "../companion/inrealm_companion_bridge.h"
+#include "../companion/inrealm_local_transport.h"
+#include "../companion/inrealm_companion_control_policy.h"
+#include "../companion/inrealm_sidecar_host.h"
+#include "../companion/inrealm_clean_feed_runtime.h"
+#include <chrono>
+#include <cstdlib>
+#include <cstdint>
+#include <fstream>
+#include <filesystem>
 #include "llviewerobject.h"
 #include "llviewerparcelmgr.h"
 #include "llviewerregion.h"
@@ -34,6 +46,9 @@
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 #include <openssl/rand.h>
+
+#include "inrealm_scene_pack_policy.h"
+#include "llinrealmcreatorgate.h"
 
 namespace hybridworld::inrealm {
 
@@ -534,8 +549,9 @@ void InRealmSlHostBridge::fetchInventoryAsync()
         return;
     }
     const std::string requested_avatar_uuid = self_avatar_id_.asString();
+    const uint64_t lifecycle_generation = lifecycle_generation_;
 
-    LLCoros::instance().launch("InRealmInventoryCoro", [this, api_base, identity_headers, requested_avatar_uuid]() {
+    LLCoros::instance().launch("InRealmInventoryCoro", [this, api_base, identity_headers, requested_avatar_uuid, lifecycle_generation]() {
         auto options = std::make_shared<LLCore::HttpOptions>();
         options->setFollowRedirects(false);
         auto headers = std::make_shared<LLCore::HttpHeaders>();
@@ -550,6 +566,7 @@ void InRealmSlHostBridge::fetchInventoryAsync()
         body->append(empty_json.data(), empty_json.size());
         LLSD claim_result = adapter->postRawAndSuspend(
             request, api_base + "/api/v1/inrealm/sl-claim", body, options, headers);
+        if (!isLifecycleCurrent(lifecycle_generation)) return;
         LLSD claim_status = claim_result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
         LLCore::HttpStatus claim_http_status =
             LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(claim_status);
@@ -565,6 +582,7 @@ void InRealmSlHostBridge::fetchInventoryAsync()
         get_headers->append("Accept", "application/json");
         LLSD result = adapter->getRawAndSuspend(
             get_request, api_base + "/api/v1/inrealm/inventory", options, get_headers);
+        if (!isLifecycleCurrent(lifecycle_generation)) return;
         LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
         LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
         if (!status)
@@ -613,6 +631,77 @@ void InRealmSlHostBridge::fetchInventoryAsync()
     });
 }
 
+void InRealmSlHostBridge::fetchParcelBuildPermissionAsync(const std::string& parcel_uuid)
+{
+    if (parcel_uuid.empty())
+    {
+        return;
+    }
+    // Offline / not configured: no server gate, local Creator toggle keeps working.
+    if (cloud_api_base_.empty())
+    {
+        inrealm_gate::reset();
+        return;
+    }
+    const auto identity_headers = buildSlIdentityHeaders();
+    if (identity_headers.empty())
+    {
+        // Avatar name or identity signature not ready yet: the avatar-name callback
+        // re-runs this fetch once identity is available.
+        return;
+    }
+    std::string api_base = cloud_api_base_;
+    while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
+    const uint64_t lifecycle_generation = lifecycle_generation_;
+    LLCoros::instance().launch("InRealmParcelBuildPermissionCoro", [this, api_base, parcel_uuid, identity_headers, lifecycle_generation]() {
+        auto options = std::make_shared<LLCore::HttpOptions>();
+        options->setFollowRedirects(false);
+        auto headers = std::make_shared<LLCore::HttpHeaders>();
+        for (const auto& entry : identity_headers) headers->append(entry.first, entry.second);
+        headers->append("Accept", "application/json");
+        auto adapter = std::make_shared<LLCoreHttpUtil::HttpCoroutineAdapter>(
+            "InRealmParcelBuildPermission", LLCore::HttpRequest::DEFAULT_POLICY_ID);
+        auto request = std::make_shared<LLCore::HttpRequest>();
+        const std::string url = api_base + "/api/v1/inrealm/parcels/" + parcel_uuid + "/build-permission";
+        LLSD result = adapter->getRawAndSuspend(request, url, options, headers);
+        if (!isLifecycleCurrent(lifecycle_generation) || active_parcel_uuid_ != parcel_uuid) return;
+        LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
+        LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
+        if (!status)
+        {
+            // Fail open for the local UI toggle (the server still rejects writes);
+            // keep whatever permission state we had rather than guessing.
+            LL_WARNS("InRealm") << "Parcel build-permission fetch failed: " << status.toString() << LL_ENDL;
+            return;
+        }
+        const LLSD::Binary& raw = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS_RAW].asBinary();
+        const std::string json(reinterpret_cast<const char*>(raw.data()), raw.size());
+        try
+        {
+            const auto parsed = boost::json::parse(json);
+            if (!parsed.is_object()) return;
+            const auto& object = parsed.as_object();
+            const std::string returned_parcel = json_get_string(object, "parcelUuid");
+            if (!returned_parcel.empty() && LLStringUtil::compareInsensitive(returned_parcel, parcel_uuid) != 0) return;
+            const auto* can_build = object.if_contains("canBuild");
+            if (!can_build || !can_build->is_bool()) return;
+            if (active_parcel_uuid_ != parcel_uuid) return;
+            // Only parcels provisioned for InRealm (managed) are gated. Ordinary
+            // SL parcels and offline use keep Firestorm's native build entitlement.
+            const bool managed = json_get_bool(object, "managed", false);
+            inrealm_gate::applyServerPermission(
+                can_build->as_bool()
+                    ? inrealm_authoring::ServerBuildPermission::Allowed
+                    : inrealm_authoring::ServerBuildPermission::Denied,
+                managed);
+        }
+        catch (const std::exception& e)
+        {
+            LL_WARNS("InRealm") << "Invalid parcel build-permission JSON: " << e.what() << LL_ENDL;
+        }
+    });
+}
+
 void InRealmSlHostBridge::fetchParcelInstancesAsync(const std::string& parcel_uuid)
 {
     if (cloud_api_base_.empty() || self_avatar_id_.isNull() || sl_username_.empty() || parcel_uuid.empty())
@@ -627,7 +716,8 @@ void InRealmSlHostBridge::fetchParcelInstancesAsync(const std::string& parcel_uu
         return;
     }
 
-    LLCoros::instance().launch("InRealmParcelInstancesCoro", [this, api_base, parcel_uuid, identity_headers]() {
+    const uint64_t lifecycle_generation = lifecycle_generation_;
+    LLCoros::instance().launch("InRealmParcelInstancesCoro", [this, api_base, parcel_uuid, identity_headers, lifecycle_generation]() {
         auto options = std::make_shared<LLCore::HttpOptions>();
         options->setFollowRedirects(false);
         auto headers = std::make_shared<LLCore::HttpHeaders>();
@@ -638,6 +728,7 @@ void InRealmSlHostBridge::fetchParcelInstancesAsync(const std::string& parcel_uu
         auto request = std::make_shared<LLCore::HttpRequest>();
         const std::string url = api_base + "/api/v1/inrealm/parcels/" + parcel_uuid + "/instances";
         LLSD result = adapter->getRawAndSuspend(request, url, options, headers);
+        if (!isLifecycleCurrent(lifecycle_generation) || active_parcel_uuid_ != parcel_uuid) return;
         LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
         LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
         if (!status)
@@ -677,6 +768,7 @@ void InRealmSlHostBridge::fetchParcelInstancesAsync(const std::string& parcel_uu
                     asset_headers->append("Accept", "model/gltf-binary, application/octet-stream");
                     LLSD asset_result = adapter->getRawAndSuspend(
                         asset_request, asset_url, options, asset_headers);
+                    if (!isLifecycleCurrent(lifecycle_generation) || active_parcel_uuid_ != parcel_uuid) return;
                     LLSD asset_http_results = asset_result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
                     LLCore::HttpStatus asset_status =
                         LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(asset_http_results);
@@ -733,23 +825,65 @@ void InRealmSlHostBridge::fetchParcelInstancesAsync(const std::string& parcel_uu
 
 InRealmSlHostBridge::InRealmSlHostBridge() = default;
 
+bool InRealmSlHostBridge::isLifecycleCurrent(uint64_t generation) const
+{
+    return initialized_ && lifecycle_generation_ == generation;
+}
+
+void InRealmSlHostBridge::ensureRuntimeInitialized()
+{
+    if (!gAgent.getID().notNull() || !gAgent.getRegion())
+    {
+        return;
+    }
+    const std::string live_api = gSavedSettings.getString("InRealmCloudApiBase");
+    const std::string live_token = gSavedSettings.getString("InRealmGatewayToken");
+    const std::string live_secret = gSavedSettings.getString("InRealmViewerSecret");
+
+    if (initialized_ && self_avatar_id_ == gAgent.getID())
+    {
+        if (live_api != cloud_api_base_ || live_token != gateway_token_ || live_secret != viewer_secret_)
+        {
+            cloud_api_base_ = live_api;
+            gateway_token_ = live_token;
+            viewer_secret_ = live_secret;
+            onAgentParcelChanged();
+        }
+        return;
+    }
+    if (initialized_)
+    {
+        shutdown();
+    }
+    initialize(live_api, live_token, gAgent.getID());
+}
+
 void InRealmSlHostBridge::initialize(
     const std::string& cloud_api_base,
     const std::string& gateway_token,
     const LLUUID& self_avatar_id)
 {
+    const bool needs_parcel_connection = !initialized_;
+    ++lifecycle_generation_;
+    initialized_ = true;
+    const uint64_t lifecycle_generation = lifecycle_generation_;
     cloud_api_base_ = cloud_api_base;
     gateway_token_ = gateway_token;
     self_avatar_id_ = self_avatar_id;
     active_parcel_uuid_.clear();
     viewer_secret_ = gSavedSettings.getString("InRealmViewerSecret");
     if (avatar_name_conn_.connected()) avatar_name_conn_.disconnect();
-    avatar_name_conn_ = LLAvatarNameCache::get(self_avatar_id_, [this](const LLUUID&, const LLAvatarName& avatar_name) {
+    avatar_name_conn_ = LLAvatarNameCache::get(self_avatar_id_, [this, lifecycle_generation](const LLUUID&, const LLAvatarName& avatar_name) {
+        if (!isLifecycleCurrent(lifecycle_generation)) return;
         sl_username_ = avatar_name.getAccountName();
         LLStringUtil::toLower(sl_username_);
         LL_INFOS("InRealm") << "Resolved SL username for cloud bridge: " << sl_username_ << LL_ENDL;
         fetchInventoryAsync();
-        if (!active_parcel_uuid_.empty()) fetchParcelInstancesAsync(active_parcel_uuid_);
+        if (!active_parcel_uuid_.empty())
+        {
+            fetchParcelInstancesAsync(active_parcel_uuid_);
+            fetchParcelBuildPermissionAsync(active_parcel_uuid_);
+        }
     });
 
     ParcelIsolationConfig cfg = controller_.parcelFilter().config();
@@ -766,12 +900,11 @@ void InRealmSlHostBridge::initialize(
                         << " token_set=" << (!gateway_token_.empty())
                         << " self=" << self_avatar_id_ << LL_ENDL;
 
-    if (!initialized_)
+    if (needs_parcel_connection)
     {
         parcel_changed_conn_ = gAgent.addParcelChangedCallback(
             [this]() { this->onAgentParcelChanged(); }
         );
-        initialized_ = true;
     }
 
     onAgentParcelChanged();
@@ -779,6 +912,15 @@ void InRealmSlHostBridge::initialize(
 
 void InRealmSlHostBridge::shutdown()
 {
+    // Stop managed Sidecar child process and its loopback control cleanly.
+    hybridworld::companion::InRealmSidecarHost::instance().stopBlocking(6.0);
+    // Restore desktop UI state after Sidecar has exited (snapshot restore is durable).
+    hybridworld::companion::InRealmCleanFeedRuntime::instance().exitCleanFeed();
+    // Tear down remote mobile control before releasing bridge resources:
+    // DesktopLocal first (releases movement flags), then stop loopback transport.
+    hybridworld::companion::InRealmCompanionBridge::getInstance().stopTransport();
+    hybridworld::companion::InRealmCompanionBridge::getInstance().setTransport(nullptr);
+    ++lifecycle_generation_;
     ++parcel_request_generation_;
     if (avatar_name_conn_.connected()) avatar_name_conn_.disconnect();
     if (parcel_changed_conn_.connected())
@@ -788,6 +930,7 @@ void InRealmSlHostBridge::shutdown()
     initialized_ = false;
     active_parcel_uuid_.clear();
     sl_username_.clear();
+    inrealm_gate::reset();
     water_override_active_ = false;
     for (const auto& kv : saved_region_water_heights_)
     {
@@ -803,15 +946,26 @@ void InRealmSlHostBridge::shutdown()
     }
     controller_.terrainRenderer().clearAll();
     controller_.waterRenderer().clearAll();
+    // Reset mode to Standard SL and disable parcel filter (clears manual opt-out lock via parcel reset).
+    controller_.onParcelChanged("", -1, false, "");
+}
+
+void InRealmSlHostBridge::processPendingGpuDeletes()
+{
+    controller_.terrainRenderer().processPendingGpuDeletes();
 }
 
 void InRealmSlHostBridge::onAgentParcelChanged()
 {
+    // Invalidate any in-flight scene response immediately, including when no parcel is available.
+    ++parcel_request_generation_;
     LLViewerRegion* region = gAgent.getRegion();
     LLParcel* parcel = LLViewerParcelMgr::getInstance()->getAgentParcel();
     if (!region || !parcel)
     {
         active_parcel_uuid_.clear();
+        // Left any InRealm parcel: the server build-permission gate no longer applies.
+        inrealm_gate::reset();
         controller_.onParcelChanged("", -1, false, "");
         return;
     }
@@ -827,6 +981,7 @@ void InRealmSlHostBridge::onAgentParcelChanged()
 
     if (cloud_api_base_.empty())
     {
+        inrealm_gate::reset();
         controller_.onParcelChanged(parcel_uuid, parcel_local_id, false, "");
         LL_INFOS("InRealm") << "Skipping InRealm scene fetch on parcel " << parcel_local_id
                             << " (" << region_name << "): InRealmCloudApiBase is empty."
@@ -838,10 +993,15 @@ void InRealmSlHostBridge::onAgentParcelChanged()
     // so crossing parcel boundaries inside the same region never flickers or drops water.
 
     const std::string region_corner = corner_ss.str();
+    // Reset the previous parcel's answer immediately; the fresh response decides.
+    inrealm_gate::applyServerPermission(inrealm_authoring::ServerBuildPermission::Unknown, false);
     fetchParcelInstancesAsync(parcel_uuid);
+    fetchParcelBuildPermissionAsync(parcel_uuid);
+    const uint64_t lifecycle_generation = lifecycle_generation_;
     LLCoros::instance().launch(
         "InRealmRegionScenesCoro",
-        [this, region_name, region_corner, parcel_uuid, parcel_local_id]() {
+        [this, region_name, region_corner, parcel_uuid, parcel_local_id, lifecycle_generation]() {
+            if (!isLifecycleCurrent(lifecycle_generation)) return;
             this->fetchAndApplyParcelLayersAsync(region_name, region_corner, parcel_uuid, parcel_local_id);
         }
     );
@@ -854,6 +1014,7 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
     int32_t parcel_local_id)
 {
     const uint64_t req_gen = ++parcel_request_generation_;
+    const uint64_t lifecycle_generation = lifecycle_generation_;
     std::string api_base = cloud_api_base_;
     while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
     const bool use_gateway_auth = !gateway_token_.empty();
@@ -876,6 +1037,7 @@ void InRealmSlHostBridge::fetchAndApplyParcelLayersAsync(
 
     LLCore::HttpRequest::ptr_t http_request = std::make_shared<LLCore::HttpRequest>();
     LLSD result = adapter->getRawAndSuspend(http_request, url, options, headers);
+    if (!isLifecycleCurrent(lifecycle_generation)) return;
     if (req_gen != parcel_request_generation_)
     {
         return;
@@ -1248,7 +1410,7 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
             if (hm_it != grants_by_path.end())
             {
                 std::vector<uint8_t> hm_bytes;
-                if (!InRealmAssetLoader::downloadAndVerifyGrant(hm_it->second, hm_bytes, out_error))
+                if (!InRealmAssetLoader::downloadAndVerifyGrant(hm_it->second, hm_bytes, out_error, policy::kMaxHeightmapPngBytes))
                 {
                     return false;
                 }
@@ -1266,7 +1428,7 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
                 if (sm_it != grants_by_path.end())
                 {
                     std::vector<uint8_t> sm_bytes;
-                    if (!InRealmAssetLoader::downloadAndVerifyGrant(sm_it->second, sm_bytes, out_error))
+                    if (!InRealmAssetLoader::downloadAndVerifyGrant(sm_it->second, sm_bytes, out_error, policy::kMaxSplatmapPngBytes))
                     {
                         return false;
                     }
@@ -1294,7 +1456,7 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
             if (w_it != grants_by_path.end())
             {
                 std::vector<uint8_t> w_bytes;
-                if (!InRealmAssetLoader::downloadAndVerifyGrant(w_it->second, w_bytes, out_error))
+                if (!InRealmAssetLoader::downloadAndVerifyGrant(w_it->second, w_bytes, out_error, policy::kMaxWaterJsonBytes))
                 {
                     return false;
                 }
@@ -1326,7 +1488,7 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
                     if (it == grants_by_path.end()) continue;
 
                     std::vector<uint8_t> glb_bytes;
-                    if (!InRealmAssetLoader::downloadAndVerifyGrant(it->second, glb_bytes, out_error))
+                    if (!InRealmAssetLoader::downloadAndVerifyGrant(it->second, glb_bytes, out_error, policy::kMaxGlbBytes))
                     {
                         return false;
                     }
@@ -1367,6 +1529,11 @@ bool InRealmSlHostBridge::loadDownloadedLayerAssets(
 bool InRealmSlHostBridge::shouldRenderObject(const LLViewerObject* obj) const
 {
     if (!obj || controller_.mode() != ViewerRenderMode::InRealmParcelMode)
+    {
+        return true;
+    }
+    // HUD is screen-space UI and must never disappear during parcel resolution.
+    if (obj->isHUDAttachment())
     {
         return true;
     }
@@ -1414,9 +1581,12 @@ bool InRealmSlHostBridge::shouldRenderObjectBoundsAgent(const LLVector3& min_age
 
     LLViewerRegion* region = gAgent.getRegion();
     LLParcel* agent_parcel = LLViewerParcelMgr::getInstance()->getAgentParcel();
-    if (!region || !agent_parcel)
+    const ParcelIsolationConfig& pcfg = controller_.parcelFilter().config();
+    if (!region || !agent_parcel ||
+        (pcfg.active_parcel_uuid.empty() && pcfg.active_parcel_local_id < 0))
     {
-        return true;
+        // Fail-closed in InRealmParcelMode until active parcel identity is resolved.
+        return false;
     }
 
     const LLVector3 rmin = region->getPosRegionFromAgent(min_agent);
@@ -2063,12 +2233,15 @@ void InRealmSlHostBridge::renderWorldPass(double elapsed_seconds, const LLVector
     flushPendingSystemTips();
     const bool active = (controller_.mode() == ViewerRenderMode::InRealmParcelMode);
     updateFloorStreamAudio(elapsed_seconds, active);
-    std::array<float, 3> cam{camera_pos_agent.mV[VX], camera_pos_agent.mV[VY], camera_pos_agent.mV[VZ]};
+
+    // Standard SL mode must not render cached InRealm scene geometry. Keeping this
+    // guard here also prevents stale parcel content from appearing after a manual exit.
     if (!active)
     {
-        scene_builder_.renderAll(cam);
         return;
     }
+
+    std::array<float, 3> cam{camera_pos_agent.mV[VX], camera_pos_agent.mV[VY], camera_pos_agent.mV[VZ]};
     renderSkyPass(elapsed_seconds, camera_pos_agent);
     controller_.terrainRenderer().renderAllLayers(cam);
     scene_builder_.renderAll(cam);
@@ -2097,8 +2270,9 @@ void InRealmSlHostBridge::copyParcelInstanceAsync(
     std::string api_base = cloud_api_base_;
     while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
     const std::string parcel_uuid = active_parcel_uuid_;
+    const uint64_t lifecycle_generation = lifecycle_generation_;
     LLCoros::instance().launch("InRealmCopyParcelInstanceCoro",
-        [this, api_base, parcel_uuid, source_instance_id, local_item_id, offset, identity_headers]() {
+        [this, api_base, parcel_uuid, source_instance_id, local_item_id, offset, identity_headers, lifecycle_generation]() {
             auto options = std::make_shared<LLCore::HttpOptions>();
             options->setFollowRedirects(false);
             auto headers = std::make_shared<LLCore::HttpHeaders>();
@@ -2117,6 +2291,7 @@ void InRealmSlHostBridge::copyParcelInstanceAsync(
                 request,
                 api_base + "/api/v1/inrealm/parcels/" + parcel_uuid + "/instances/" + source_instance_id + "/copy",
                 body, options, headers);
+            if (!isLifecycleCurrent(lifecycle_generation) || active_parcel_uuid_ != parcel_uuid) return;
             LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
             LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
             if (!status)
@@ -2160,8 +2335,9 @@ void InRealmSlHostBridge::updateParcelInstanceAsync(const SceneBuilderItem& item
     std::string api_base = cloud_api_base_;
     while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
     const std::string parcel_uuid = active_parcel_uuid_;
+    const uint64_t lifecycle_generation = lifecycle_generation_;
     LLCoros::instance().launch("InRealmUpdateParcelInstanceCoro",
-        [this, api_base, parcel_uuid, item, identity_headers]() {
+        [this, api_base, parcel_uuid, item, identity_headers, lifecycle_generation]() {
             auto options = std::make_shared<LLCore::HttpOptions>();
             options->setFollowRedirects(false);
             auto headers = std::make_shared<LLCore::HttpHeaders>();
@@ -2182,6 +2358,7 @@ void InRealmSlHostBridge::updateParcelInstanceAsync(const SceneBuilderItem& item
                 request,
                 api_base + "/api/v1/inrealm/parcels/" + parcel_uuid + "/instances/" + item.cloud_instance_id + "/transform",
                 body, options, headers);
+            if (!isLifecycleCurrent(lifecycle_generation)) return;
             LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
             LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
             if (!status)
@@ -2202,8 +2379,9 @@ void InRealmSlHostBridge::deleteParcelInstanceAsync(
     std::string api_base = cloud_api_base_;
     while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
     const std::string parcel_uuid = active_parcel_uuid_;
+    const uint64_t lifecycle_generation = lifecycle_generation_;
     LLCoros::instance().launch("InRealmDeleteParcelInstanceCoro",
-        [this, api_base, parcel_uuid, local_item_id, cloud_instance_id, identity_headers]() {
+        [this, api_base, parcel_uuid, local_item_id, cloud_instance_id, identity_headers, lifecycle_generation]() {
             auto options = std::make_shared<LLCore::HttpOptions>();
             options->setFollowRedirects(false);
             auto headers = std::make_shared<LLCore::HttpHeaders>();
@@ -2215,6 +2393,7 @@ void InRealmSlHostBridge::deleteParcelInstanceAsync(
                 request,
                 api_base + "/api/v1/inrealm/parcels/" + parcel_uuid + "/instances/" + cloud_instance_id,
                 options, headers);
+            if (!isLifecycleCurrent(lifecycle_generation) || active_parcel_uuid_ != parcel_uuid) return;
             LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
             LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
             if (!status)
@@ -2245,13 +2424,14 @@ void InRealmSlHostBridge::rezInventoryItemAsync(
     while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
     const std::string parcel_uuid = active_parcel_uuid_;
     const auto anchor = scene_builder_.anchorPosition();
+    const uint64_t lifecycle_generation = lifecycle_generation_;
     const std::array<float, 3> local_position{
         world_position[0] - anchor[0],
         world_position[1] - anchor[1],
         world_position[2] - anchor[2]
     };
     LLCoros::instance().launch("InRealmRezInventoryItemCoro",
-        [this, api_base, parcel_uuid, inventory_item_id, local_position, identity_headers]() {
+        [this, api_base, parcel_uuid, inventory_item_id, local_position, identity_headers, lifecycle_generation]() {
             auto options = std::make_shared<LLCore::HttpOptions>();
             options->setFollowRedirects(false);
             auto headers = std::make_shared<LLCore::HttpHeaders>();
@@ -2272,6 +2452,7 @@ void InRealmSlHostBridge::rezInventoryItemAsync(
             LLSD result = adapter->postRawAndSuspend(
                 request, api_base + "/api/v1/inrealm/parcels/" + parcel_uuid + "/instances",
                 body, options, headers);
+            if (!isLifecycleCurrent(lifecycle_generation) || active_parcel_uuid_ != parcel_uuid) return;
             LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
             LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
             if (!status)
@@ -2380,6 +2561,8 @@ bool InRealmSlHostBridge::handleChatCommand(const std::string& utf8_text, int32_
     {
         return false;
     }
+    // Ensure bridge runtime state is initialized for local commands even before first frame tick.
+    ensureRuntimeInitialized();
 
     // Local live water/sky/filter tuning commands (SILENT instant effect — no toast spam!)
     {
@@ -2390,6 +2573,278 @@ bool InRealmSlHostBridge::handleChatCommand(const std::string& utf8_text, int32_
         LLStringUtil::toLower(lower_verb);
 
         float val = 0.0f;
+        if (lower_verb == "cleanfeed" || lower_verb == "clean")
+        {
+            std::string sub;
+            iss >> sub;
+            LLStringUtil::toLower(sub);
+            auto& cf = hybridworld::companion::InRealmCleanFeedRuntime::instance();
+            if (sub == "off" || sub == "stop")
+            {
+                if (cf.exitCleanFeed()) showSystemTipSafe("Clean Feed exited: desktop UI and render settings restored.");
+                else showSystemTipSafe("Clean Feed exit failed: recovery marker kept for retry/startup recovery.");
+                return true;
+            }
+            if (sub == "quality")
+            {
+                std::string q;
+                iss >> q;
+                bool q_ok = false;
+                const auto p_enum = hybridworld::companion::policy::cleanFeedPresetFromString(q, &q_ok);
+                if (q_ok && cf.setQualityPreset(p_enum)) showSystemTipSafe("Clean Feed render divisor updated.");
+                else showSystemTipSafe("Usage: /inrealm cleanfeed quality <480p24|540p30|720p30>");
+                return true;
+            }
+            if (sub == "on" || sub == "start")
+            {
+                std::string q = "480p24";
+                iss >> q;
+                bool q_ok = false;
+                const auto p_enum = hybridworld::companion::policy::cleanFeedPresetFromString(q, &q_ok);
+                if (!q_ok) { showSystemTipSafe("Usage: /inrealm cleanfeed on <480p24|540p30|720p30>"); return true; }
+                if (cf.enterCleanFeed(p_enum)) showSystemTipSafe("Clean Feed active (recovery snapshot persisted before hiding UI).");
+                else showSystemTipSafe("Clean Feed could not start; desktop unchanged.");
+                return true;
+            }
+            showSystemTipSafe(std::string("Clean Feed ") + cf.statusSummary() + " | /inrealm cleanfeed on|off|quality");
+            return true;
+        }
+
+        if (lower_verb == "stream")
+        {
+            std::string sub;
+            iss >> sub;
+            LLStringUtil::toLower(sub);
+            auto& sidecar_host = hybridworld::companion::InRealmSidecarHost::instance();
+
+            if (sub == "off" || sub == "stop")
+            {
+                sidecar_host.stop();
+                hybridworld::companion::InRealmCleanFeedRuntime::instance().exitCleanFeed();
+                showSystemTipSafe("InRealm stream Sidecar stopping (local control returning to DesktopLocal).");
+                return true;
+            }
+            if (sub == "status" || sub.empty())
+            {
+                showSystemTipSafe(std::string("InRealm stream Sidecar: ") + sidecar_host.statusSummary());
+                return true;
+            }
+            if (sub == "on" || sub == "start")
+            {
+                std::string word;
+                std::string words;
+                while (iss >> word) { words += " " + word; }
+
+                // Prefer packaged Sidecar bundled next to the Viewer executable (`<exe_dir>/sidecar/`),
+                // then source-tree relative paths (dev builds). A frozen `inrealm-stream-sidecar(.exe)`
+                // executable is preferred over the Python script (no system Python needed).
+                std::string exe_dir = gDirUtilp ? gDirUtilp->getExecutableDir() : std::string();
+                while (!exe_dir.empty() && (exe_dir.back() == '/' || exe_dir.back() == '\\')) exe_dir.pop_back();
+                std::vector<std::string> sidecar_roots;
+                if (!exe_dir.empty())
+                {
+                    sidecar_roots.push_back(exe_dir + "/sidecar");
+                    sidecar_roots.push_back(exe_dir + "/../sidecar");
+                }
+                sidecar_roots.push_back("sidecar");
+                sidecar_roots.push_back(".");
+                sidecar_roots.push_back("hybridworld/companion/sidecar");
+                sidecar_roots.push_back("../hybridworld/companion/sidecar");
+                sidecar_roots.push_back("../../hybridworld/companion/sidecar");
+                sidecar_roots.push_back("../../../hybridworld/companion/sidecar");
+
+                std::string frozen_exe;
+#ifdef _WIN32
+                const std::string frozen_name = "inrealm-stream-sidecar.exe";
+#else
+                const std::string frozen_name = "inrealm-stream-sidecar";
+#endif
+                for (const auto& root : sidecar_roots)
+                {
+                    const std::string candidate = root + "/" + frozen_name;
+                    std::ifstream probe(candidate, std::ios::binary);
+                    if (probe.good()) { frozen_exe = candidate; break; }
+                }
+
+                std::string script = gSavedSettings.getString("InRealmStreamSidecarScript");
+                if (frozen_exe.empty() && script.empty())
+                {
+                    for (const auto& root : sidecar_roots)
+                    {
+                        const std::string candidate = root + "/inrealm_stream_sidecar.py";
+                        std::ifstream probe(candidate);
+                        if (probe.good()) { script = candidate; break; }
+                    }
+                }
+                if (frozen_exe.empty() && script.empty())
+                {
+                    showSystemTipSafe("Stream Sidecar not found in packaged sidecar/ folder or repo; set InRealmStreamSidecarScript path first.");
+                    return true;
+                }
+
+                std::string python_bin = gSavedSettings.getString("InRealmStreamPythonPath");
+                if (python_bin.empty()) python_bin =
+#ifdef _WIN32
+                    "python";
+#else
+                    "python3";
+#endif
+
+                std::string source = gSavedSettings.getString("InRealmStreamSidecarSource");
+                if (source.empty())
+                {
+#ifdef _WIN32
+                    source = "gdigrab";
+#else
+                    const char* disp = std::getenv("DISPLAY");
+                    source = (disp && disp[0]) ? "x11" : "lavfi";
+#endif
+                }
+                bool allow_control = gSavedSettings.getBool("InRealmStreamAutoControl");
+                std::string preset = "480p24";
+                std::istringstream opts(words);
+                std::string opt;
+                while (opts >> opt)
+                {
+                    if (opt == "control" || opt == "touch") allow_control = true;
+                    else if (opt == "lavfi" || opt == "x11" || opt == "gdigrab") source = opt;
+                    else if (hybridworld::companion::policy::isValidQualityPreset(opt)) preset = opt;
+                }
+                if (!hybridworld::companion::policy::isValidQualityPreset(preset)
+                    || !hybridworld::companion::policy::isValidSidecarSource(source))
+                {
+                    showSystemTipSafe("Invalid preset or source. Preset: 480p24/540p30/720p30/idle5; source: lavfi/x11/gdigrab.");
+                    return true;
+                }
+
+                std::string api_base = cloud_api_base_.empty() ? gSavedSettings.getString("InRealmCloudApiBase") : cloud_api_base_;
+                std::string owner_key = gSavedSettings.getString("InRealmOwnerApiKey");
+                const std::string temp_dir = (std::filesystem::temp_directory_path() / "inrealm-sidecar").string();
+                std::error_code ec;
+                std::filesystem::create_directories(temp_dir, ec);
+                const std::string tag = std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() % 100000000ULL) + "-" + std::to_string(reinterpret_cast<uintptr_t>(&sidecar_host) & 0xffff);
+                const std::string base_tmp = temp_dir + "/stream-" + tag;
+
+                hybridworld::companion::policy::SidecarLaunchSpec spec;
+                if (!frozen_exe.empty())
+                {
+                    spec.frozen_exe_path = frozen_exe;
+                }
+                else
+                {
+                    spec.python_path = python_bin;
+                    spec.script_path = script;
+                }
+                spec.api_base = api_base;
+                spec.owner_key = owner_key; // env only; never in argv or logs
+                spec.source = source;
+                spec.preset = preset;
+                spec.max_watchers = 4;
+                spec.ready_file = base_tmp + "-ready.json";
+                spec.discovery_file = base_tmp + "-discovery.json";
+                spec.log_file = base_tmp + ".log";
+
+                if (sidecar_host.start(spec, allow_control))
+                {
+                    bool cleanfeed = gSavedSettings.getBOOL("InRealmStreamCleanFeed") || words.find("clean") != std::string::npos;
+                    if (words.find("noclean") != std::string::npos) cleanfeed = false;
+                    std::string cf_note = ", clean_feed=off";
+                    if (cleanfeed)
+                    {
+                        bool p_ok = false;
+                        const auto p_enum = hybridworld::companion::policy::cleanFeedPresetFromString(preset, &p_ok);
+                        const bool cf_ok = hybridworld::companion::InRealmCleanFeedRuntime::instance().enterCleanFeed(
+                            p_ok ? p_enum : hybridworld::companion::StreamQualityPreset::P480_24fps);
+                        cf_note = cf_ok ? ", clean_feed=on" : ", clean_feed=unavailable";
+                        if (!cf_ok)
+                        {
+                            LL_WARNS("InRealm") << "Clean Feed enter failed; stream continues with current desktop state." << LL_ENDL;
+                        }
+                    }
+                    showSystemTipSafe(std::string("InRealm stream Sidecar starting (source=") + source
+                        + ", touch control=" + (allow_control ? "on" : "off") + cf_note + ").");
+                }
+                else
+                {
+                    const std::string err = sidecar_host.lastErrorSummary();
+                    showSystemTipSafe(err.empty() ? "InRealm stream Sidecar failed to start (already running or invalid config)." : ("Sidecar start failed: " + err));
+                }
+                return true;
+            }
+            showSystemTipSafe("Stream commands: /inrealm stream on [lavfi|x11|gdigrab] [control] [preset] | off | status");
+            return true;
+        }
+
+        if (lower_verb == "remote" || lower_verb == "companion")
+        {
+            std::string sub;
+            iss >> sub;
+            LLStringUtil::toLower(sub);
+            auto& bridge = hybridworld::companion::InRealmCompanionBridge::getInstance();
+
+            if (sub == "off" || sub == "stop")
+            {
+                // Order contract: DesktopLocal (release keys) -> stopTransport -> setTransport(nullptr)
+                bridge.setControlMode(hybridworld::companion::ViewerControlMode::DesktopLocal);
+                bridge.stopTransport();
+                bridge.setTransport(nullptr);
+                showSystemTipSafe("InRealm remote control stopped (DesktopLocal active).");
+                return true;
+            }
+            if (sub == "status" || sub.empty())
+            {
+                showSystemTipSafe(std::string("InRealm remote control: ")
+                    + (bridge.isMobileStreamActive() ? "ON" : "OFF (DesktopLocal)")
+                    + (bridge.isConnected() ? ", loopback connected" : ", loopback not connected"));
+                return true;
+            }
+            if (sub == "on" || sub == "start")
+            {
+                int port = gSavedSettings.getInteger("InRealmCompanionPort");
+                std::string token = gSavedSettings.getString("InRealmCompanionToken");
+                int explicit_port = 0;
+                std::string arg;
+                if (iss >> arg)
+                {
+                    // Accept: remote on <token> OR remote on <port> <token>
+                    if (arg.find_first_not_of("0123456789") == std::string::npos)
+                    {
+                        try { explicit_port = std::stoi(arg); } catch(...) { explicit_port = 0; }
+                        iss >> token;
+                    }
+                    else
+                    {
+                        token = arg;
+                    }
+                }
+                if (explicit_port > 0 && explicit_port <= 65535) port = explicit_port;
+                if (port <= 0 || port > 65535
+                    || !hybridworld::companion::policy::isValidLoopbackToken(token))
+                {
+                    showSystemTipSafe("Usage: /inrealm remote on <port> <token> (token >= 16 printable ASCII chars).");
+                    return true;
+                }
+
+                bridge.setControlMode(hybridworld::companion::ViewerControlMode::DesktopLocal);
+                bridge.stopTransport();
+                auto transport = std::make_unique<hybridworld::companion::InRealmLocalLoopbackTransport>(token);
+                bridge.setTransport(std::move(transport));
+                if (!bridge.startTransport(static_cast<uint16_t>(port)))
+                {
+                    bridge.setControlMode(hybridworld::companion::ViewerControlMode::DesktopLocal);
+                    bridge.stopTransport();
+                    bridge.setTransport(nullptr);
+                    showSystemTipSafe("InRealm remote control failed to start (check port/token).");
+                    return true;
+                }
+                bridge.setControlMode(hybridworld::companion::ViewerControlMode::MobileWebStream);
+                showSystemTipSafe("InRealm remote control enabled on 127.0.0.1 port " + std::to_string(port) + ".");
+                return true;
+            }
+            showSystemTipSafe("Remote commands: /inrealm remote on [port] <token> | /inrealm remote off | /inrealm remote status");
+            return true;
+        }
+
         if (lower_verb == "wave" || verb == "波浪")
         {
             if (iss >> val) setLiveOceanWaveHeight(std::clamp(val, 0.0f, 2.0f));
@@ -2541,6 +2996,30 @@ bool InRealmSlHostBridge::handleChatCommand(const std::string& utf8_text, int32_
         if (lower_verb == "stars" || verb == "星星")
         {
             if (iss >> val) liveEnvState().star_density = std::clamp(val, 0.0f, 2.0f);
+            return true;
+        }
+        if (lower_verb == "save_scene")
+        {
+            if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            {
+                showSystemTipSafe("InRealm: scene publishing requires Creator mode (Player mode is read-only).");
+                return true;
+            }
+            std::string title;
+            std::getline(iss, title);
+            while (!title.empty() && title.front() == ' ') title.erase(title.begin());
+            LLViewerRegion* region = gAgent.getRegion();
+            if (title.empty() && region)
+            {
+                title = region->getName() + " Scene";
+            }
+            const std::string api_base = scene_pack::normalizeApiBase(gSavedSettings.getString("InRealmCloudApiBase"));
+            const std::string owner_key = gSavedSettings.getString("InRealmOwnerApiKey");
+            scene_builder_.saveAndPublishSceneAsync(
+                api_base, owner_key, title,
+                [](bool ok, const std::string& msg) {
+                    showSystemTipSafe(std::string("InRealm: ") + (ok ? "" : "save failed - ") + msg);
+                });
             return true;
         }
         if (lower_verb == "save_env")
@@ -2744,7 +3223,8 @@ bool InRealmSlHostBridge::handleChatCommand(const std::string& utf8_text, int32_
 
     LLCoros::instance().launch(
         "InRealmAnchorCmdCoro",
-        [this, region_name, region_corner, command_payload]() {
+        [this, region_name, region_corner, command_payload, lifecycle_generation = lifecycle_generation_]() {
+            if (!isLifecycleCurrent(lifecycle_generation)) return;
             this->applyAnchorChatCommandAsync(region_name, region_corner, command_payload);
         }
     );
@@ -2758,6 +3238,7 @@ void InRealmSlHostBridge::applyAnchorChatCommandAsync(
 {
     std::string api_base = cloud_api_base_;
     while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
+    const uint64_t lifecycle_generation = lifecycle_generation_;
     const std::string url = api_base + "/api/v1/sl/anchor-command";
 
     boost::json::object payload;
@@ -2783,6 +3264,7 @@ void InRealmSlHostBridge::applyAnchorChatCommandAsync(
     LLCore::HttpRequest::ptr_t http_request = std::make_shared<LLCore::HttpRequest>();
 
     LLSD result = adapter->postRawAndSuspend(http_request, url, raw_body, options, headers);
+    if (!isLifecycleCurrent(lifecycle_generation)) return;
     LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
     LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
 

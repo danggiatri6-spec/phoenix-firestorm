@@ -99,6 +99,11 @@ private:
 
     void selectTool(const LLSD& event) const
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+        {
+            return;
+        }
+
         if (!event.has("tool_name"))
         {
             LL_WARNS() << "selectTool: called without tool_name" << LL_ENDL;
@@ -218,6 +223,24 @@ bool LLToolMgr::usingTransientTool()
     return mTransientTool != nullptr;
 }
 
+namespace
+{
+    // Central list of world-authoring tools blocked in Player mode. Shared by
+    // toolset selection, tool-index selection and setCurrentTool() so a rejected
+    // tool can never remain cached as LLToolset::mSelectedTool.
+    bool is_inrealm_authoring_tool(const LLTool* tool)
+    {
+        return tool
+            && (tool == LLToolCompTranslate::getInstance()
+                || tool == LLToolCompScale::getInstance()
+                || tool == LLToolCompRotate::getInstance()
+                || tool == LLToolCompCreate::getInstance()
+                || tool == LLToolBrushLand::getInstance()
+                || tool == LLToolFace::getInstance()
+                || tool == LLToolSelectLand::getInstance());
+    }
+}
+
 void LLToolMgr::setCurrentToolset(LLToolset* current)
 {
     if (!current)
@@ -247,6 +270,14 @@ LLToolset* LLToolMgr::getCurrentToolset()
 
 void LLToolMgr::setCurrentTool( LLTool* tool )
 {
+    // Player mode is read-only for world authoring. Enforce this at the
+    // central tool assignment point so menu, shortcut, toolbar, and direct
+    // toolset selection paths cannot activate an editing tool accidentally.
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode") && is_inrealm_authoring_tool(tool))
+    {
+        tool = LLToolPie::getInstance();
+    }
+
     if (mTransientTool)
     {
         mTransientTool = NULL;
@@ -334,6 +365,10 @@ bool LLToolMgr::inEdit()
 
 bool LLToolMgr::canEdit()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return false;
+    }
 // [RLVa:KB] - Patch: RLVa-2.1.0
     return LLViewerParcelMgr::getInstance()->allowAgentBuild() && RlvActions::canBuild();
 // [/RLVa:KB]
@@ -342,11 +377,17 @@ bool LLToolMgr::canEdit()
 
 bool LLToolMgr::buildEnabledOrActive()
 {
-    return LLFloaterReg::instanceVisible("build") || canEdit();
+    return gSavedSettings.getBOOL("InRealmCreatorMode")
+        && (LLFloaterReg::instanceVisible("build") || canEdit());
 }
 
 void LLToolMgr::toggleBuildMode(const LLSD& sdname)
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        leaveBuildMode();
+        return;
+    }
 //  const std::string& param = sdname.asString();
 //
 //  LLFloaterReg::toggleInstanceOrBringToFront("build");
@@ -359,6 +400,13 @@ void LLToolMgr::toggleBuildMode(const LLSD& sdname)
 //  if (build_visible)
 //  {
 // [RLVa:KB] - Checked: RLVa-2.1.0
+    if (!gFloaterTools)
+    {
+        // Player mode does not create the Build floater at startup.
+        // Instantiate it only when Creator mode explicitly enters Build.
+        LLFloaterReg::getInstance("build");
+    }
+
     if (gFloaterTools)
     {
         if (gFloaterTools->isShown())
@@ -370,6 +418,12 @@ void LLToolMgr::toggleBuildMode(const LLSD& sdname)
 
 void LLToolMgr::enterBuildMode(bool verify_canedit /*=false*/)
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+        return;
+    if (!gFloaterTools)
+    {
+        LLFloaterReg::getInstance("build");
+    }
     if (!gFloaterTools)
         return;
     if (!gFloaterTools->isShown())
@@ -558,6 +612,10 @@ void LLToolset::addTool(LLTool* tool)
 
 void LLToolset::selectTool(LLTool* tool)
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode") && is_inrealm_authoring_tool(tool))
+    {
+        tool = LLToolPie::getInstance();
+    }
     mSelectedTool = tool;
     LLToolMgr::getInstance()->setCurrentTool( mSelectedTool );
 }
@@ -568,6 +626,10 @@ void LLToolset::selectToolByIndex( S32 index )
     LLTool *tool = (index >= 0 && index < (S32)mToolList.size()) ? mToolList[index] : NULL;
     if (tool)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode") && is_inrealm_authoring_tool(tool))
+        {
+            tool = LLToolPie::getInstance();
+        }
         mSelectedTool = tool;
         LLToolMgr::getInstance()->setCurrentTool( tool );
     }

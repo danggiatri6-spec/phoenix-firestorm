@@ -1,6 +1,13 @@
 #include "inrealm_mode_controller.h"
+#include "inrealm_scene_builder.h"
 
 namespace hybridworld::inrealm {
+
+void releaseInRealmGpuResources() {
+    releaseInRealmSceneBuilderGpuResources();
+    releaseInRealmTerrainGpuResources();
+    releaseInRealmWaterGpuResources();
+}
 
 void InRealmModeController::setHudStateCallback(HudStateCallback cb) {
     hud_callback_ = std::move(cb);
@@ -125,6 +132,8 @@ void InRealmModeController::notifyHudChanged() {
 }
 
 void InRealmModeController::renderFrame(double elapsed_seconds, const std::array<float, 3>& camera_pos) {
+    // Drain GL objects retired by parcel/mode callbacks even while InRealm is inactive.
+    terrain_renderer_.processPendingGpuDeletes();
     if (mode_ != ViewerRenderMode::InRealmParcelMode) {
         return;
     }

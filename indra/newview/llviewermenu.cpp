@@ -32,6 +32,8 @@
 #endif
 
 #include "llviewermenu.h"
+#include "llinrealmauthoringpolicy.h"
+#include "llinrealmcreatorgate.h"
 
 // linden library includes
 #include "llavatarnamecache.h"  // IDEVO (I Are Not Men!)
@@ -1636,6 +1638,9 @@ class LLAdvancedRebuildTerrain : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return true;
+
         gPipeline.rebuildTerrain();
         return true;
     }
@@ -1645,6 +1650,9 @@ class LLAdvancedTerrainCreateLocalPaintMap : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return true;
+
         LLViewerRegion* region = gAgent.getRegion();
         if (!region)
         {
@@ -1675,6 +1683,9 @@ class LLAdvancedTerrainDeleteLocalPaintMap : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return true;
+
         // This calls gLocalTerrainMaterials.setPaintType
         gSavedSettings.setBOOL("LocalTerrainPaintEnabled", false);
         gLocalTerrainMaterials.setPaintMap(nullptr);
@@ -3470,6 +3481,9 @@ class LLEnableEditParticleSource : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return false;
+
         LLObjectSelectionHandle handle = LLSelectMgr::instance().getSelection();
 
         if (handle->getObjectCount() >= 1)
@@ -3500,6 +3514,9 @@ class LLEditParticleSource : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return true;
+
         LLViewerObject* objectp = LLSelectMgr::getInstance()->getSelection()->getPrimaryObject();
         if (objectp)
         {
@@ -3965,10 +3982,132 @@ void handle_toggle_flycam()
     LLViewerJoystick::getInstance()->toggleFlycam();
 }
 
+namespace inrealm_gate
+{
+    namespace
+    {
+        inrealm_authoring::ServerBuildPermission g_server_permission =
+            inrealm_authoring::ServerBuildPermission::Unknown;
+        bool g_server_gate_active = false;
+    }
+
+    inrealm_authoring::ServerBuildPermission serverPermission()
+    {
+        return g_server_permission;
+    }
+
+    bool serverGateActive()
+    {
+        return g_server_gate_active;
+    }
+
+    void forcePlayerMode()
+    {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+        {
+            return;
+        }
+        gSavedSettings.setBOOL("InRealmCreatorMode", false);
+
+        // Leave the active toolset first so camera/tool state is restored
+        // through Firestorm's normal Build-mode lifecycle.
+        LLToolMgr::getInstance()->leaveBuildMode();
+
+        // Return to the normal selection tool even if Build's floater was
+        // already hidden when the mode switch occurred.
+        if (gBasicToolset)
+        {
+            LLToolMgr::getInstance()->setCurrentToolset(gBasicToolset);
+            gBasicToolset->selectTool(LLToolPie::getInstance());
+        }
+
+        // Close every Creator-only floater that may have been opened before
+        // switching modes. Handler guards remain the second line of defense;
+        // this prevents stale authoring UI from remaining interactive/visible.
+        static const char* creator_floaters[] =
+        {
+            "build",
+            "build_options",
+            "bulk_upload",
+            "gltf_asset_editor",
+            "material_editor",
+            "live_material_editor",
+            "script_colors",
+            "upload_model",
+            "upload_script"
+        };
+
+        for (const char* floater_name : creator_floaters)
+        {
+            LLFloaterReg::hideInstance(floater_name);
+        }
+    }
+
+    void applyServerPermission(inrealm_authoring::ServerBuildPermission permission, bool server_gate_active)
+    {
+        const bool was_blocked = inrealm_authoring::shouldForceExitAuthoring(
+            gSavedSettings.getBOOL("InRealmCreatorMode"), g_server_gate_active, g_server_permission);
+        g_server_permission = permission;
+        g_server_gate_active = server_gate_active;
+
+        if (inrealm_authoring::shouldForceExitAuthoring(
+                gSavedSettings.getBOOL("InRealmCreatorMode"), g_server_gate_active, g_server_permission))
+        {
+            forcePlayerMode();
+            // Only notify on the transition into Denied, not on repeated polls.
+            if (!was_blocked)
+            {
+                LLSD args;
+                args["MESSAGE"] = "InRealm: this parcel does not grant you build permission. Switched to Player mode.";
+                LLNotificationsUtil::add("SystemMessageTip", args);
+            }
+        }
+    }
+
+    void toggleCreatorMode()
+    {
+        const bool want_creator = !gSavedSettings.getBOOL("InRealmCreatorMode");
+        if (want_creator && !inrealm_authoring::canEnterAuthoringMode(g_server_gate_active, g_server_permission))
+        {
+            LLSD args;
+            args["MESSAGE"] = "InRealm: Player mode on this parcel - building is not permitted for your avatar.";
+            LLNotificationsUtil::add("SystemMessageTip", args);
+            return;
+        }
+        if (want_creator)
+        {
+            gSavedSettings.setBOOL("InRealmCreatorMode", true);
+        }
+        else
+        {
+            forcePlayerMode();
+        }
+    }
+
+    void reset()
+    {
+        g_server_permission = inrealm_authoring::ServerBuildPermission::Unknown;
+        g_server_gate_active = false;
+    }
+}
+
+class LLInRealmToggleCreatorMode : public view_listener_t
+{
+    bool handleEvent(const LLSD& userdata)
+    {
+        inrealm_gate::toggleCreatorMode();
+        return true;
+    }
+};
+
 class LLObjectBuild : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+        {
+            return true;
+        }
         if (gAgentCamera.getFocusOnAvatar() && !LLToolMgr::getInstance()->inEdit() && gSavedSettings.getBOOL("EditCameraMovement") )
         {
             // zoom in if we're looking at the avatar
@@ -4027,6 +4166,11 @@ void update_camera()
 
 void handle_object_edit()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return;
+    }
+
     update_camera();
 
     LLFloaterReg::showInstance("build");
@@ -4048,6 +4192,11 @@ void handle_object_edit()
 
 void handle_object_edit_gltf_material()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return;
+    }
+
     if (!LLFloaterReg::instanceVisible("build"))
     {
         handle_object_edit(); // does update_camera();
@@ -4139,6 +4288,11 @@ class LLLandBuild : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+        {
+            return true;
+        }
+
         LLViewerParcelMgr::getInstance()->deselectLand();
 
         if (gAgentCamera.getFocusOnAvatar() && !LLToolMgr::getInstance()->inEdit() && gSavedSettings.getBOOL("EditCameraMovement") )
@@ -4254,6 +4408,11 @@ bool enable_os_exception()
 
 bool enable_gltf()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return false;
+    }
+
     static LLCachedControl<bool> enablegltf(gSavedSettings, "GLTFEnabled", false);
     static LLCachedControl<bool> can_use(gSavedSettings, "RenderCanUseGLTFPBROpaqueShaders", true);
 
@@ -4290,7 +4449,7 @@ bool enable_gltf_upload()
 bool enable_terrain_local_paintmap()
 {
     static LLCachedControl<bool> can_use_shaders(gSavedSettings, "RenderCanUseTerrainBakeShaders", true);
-    return can_use_shaders;
+    return gSavedSettings.getBOOL("InRealmCreatorMode") && can_use_shaders;
 }
 
 class LLSelfRemoveAllAttachments : public view_listener_t
@@ -6442,6 +6601,9 @@ void handle_take_separate_copy()
 
 void handle_link_objects()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+        return;
+
     // <FS:Ansariel> We don't use a shortcut for two completely different functions based on context
     //if (LLSelectMgr::getInstance()->getSelection()->isEmpty())
     //{
@@ -6452,6 +6614,26 @@ void handle_link_objects()
     {
         LLSelectMgr::getInstance()->linkObjects();
     }
+}
+
+void handle_unlink_objects()
+{
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+        return;
+
+    LLSelectMgr::getInstance()->unlinkObjects();
+}
+
+bool enable_link_objects()
+{
+    return gSavedSettings.getBOOL("InRealmCreatorMode")
+        && LLSelectMgr::getInstance()->enableLinkObjects();
+}
+
+bool enable_unlink_objects()
+{
+    return gSavedSettings.getBOOL("InRealmCreatorMode")
+        && LLSelectMgr::getInstance()->enableUnlinkObjects();
 }
 
 // You can return an object to its owner if it is on your land.
@@ -7153,6 +7335,9 @@ class LLToolsEnableSelectNextPart : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return false;
+
         bool new_value = (!LLSelectMgr::getInstance()->getSelection()->isEmpty()
                           && (gSavedSettings.getBOOL("EditLinkedParts")
                               || LLToolFace::getInstance() == LLToolMgr::getInstance()->getCurrentTool()));
@@ -7167,6 +7352,9 @@ class LLToolsSelectNextPartFace : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return true;
+
         bool cycle_faces = LLToolFace::getInstance() == LLToolMgr::getInstance()->getCurrentTool();
         bool cycle_linked = gSavedSettings.getBOOL("EditLinkedParts");
 
@@ -7573,6 +7761,11 @@ bool enable_object_return()
 
 bool enable_object_delete()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return false;
+    }
+
     bool new_value =
 #ifdef HACKED_GODLIKE_VIEWER
     true;
@@ -7631,11 +7824,15 @@ void handle_object_return()
 
 void handle_object_delete()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return;
+    }
 
-        if (LLSelectMgr::getInstance())
-        {
-            LLSelectMgr::getInstance()->doDelete();
-        }
+    if (LLSelectMgr::getInstance())
+    {
+        LLSelectMgr::getInstance()->doDelete();
+    }
 
         // and close any pie/context menus when done
         gMenuHolder->hideMenus();
@@ -7648,6 +7845,11 @@ void handle_object_delete()
 
 void handle_force_delete()
 {
+    if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+    {
+        return;
+    }
+
     LLSelectMgr::getInstance()->selectForceDelete();
 }
 
@@ -9113,6 +9315,11 @@ class LLLandEdit : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+        {
+            return true;
+        }
+
         if (gAgentCamera.getFocusOnAvatar() && gSavedSettings.getBOOL("EditCameraMovement") )
         {
             // zoom in if we're looking at the avatar
@@ -10408,6 +10615,9 @@ class LLAdvancedClickGLTFOpen: public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return true;
+
         static LLCachedControl<bool> can_use_shaders(gSavedSettings, "RenderCanUseGLTFPBROpaqueShaders", true);
         if (can_use_shaders)
         {
@@ -10426,6 +10636,9 @@ class LLAdvancedClickGLTFSaveAs : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return true;
+
         LL::GLTFSceneManager::instance().saveAs();
         return true;
     }
@@ -10435,6 +10648,9 @@ class LLAdvancedClickGLTFUpload: public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return true;
+
         LL::GLTFSceneManager::instance().uploadSelection();
         return true;
     }
@@ -10444,6 +10660,9 @@ class LLAdvancedClickGLTFEdit : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return true;
+
         LLFloaterReg::showInstance("gltf_asset_editor");
         return true;
     }
@@ -11211,6 +11430,9 @@ class LLToolsEditLinkedParts : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return true;
+
         bool select_individuals = !gSavedSettings.getBOOL("EditLinkedParts");
         gSavedSettings.setBOOL( "EditLinkedParts", select_individuals );
         if (select_individuals)
@@ -12075,6 +12297,9 @@ class LLToolsSelectTool : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
     {
+        if (!gSavedSettings.getBOOL("InRealmCreatorMode"))
+            return true;
+
         std::string tool_name = userdata.asString();
         if (tool_name == "focus")
         {
@@ -12981,7 +13206,7 @@ void initialize_menus()
     view_listener_t::addMenu(new LLToolsUseSelectionForGrid(), "Tools.UseSelectionForGrid");
     view_listener_t::addMenu(new LLToolsSelectNextPartFace(), "Tools.SelectNextPart");
     commit.add("Tools.Link", boost::bind(&handle_link_objects));
-    commit.add("Tools.Unlink", boost::bind(&LLSelectMgr::unlinkObjects, LLSelectMgr::getInstance()));
+    commit.add("Tools.Unlink", boost::bind(&handle_unlink_objects));
     view_listener_t::addMenu(new LLToolsStopAllAnimations(), "Tools.StopAllAnimations");
     view_listener_t::addMenu(new LLToolsReleaseKeys(), "Tools.ReleaseKeys");
     view_listener_t::addMenu(new LLToolsEnableReleaseKeys(), "Tools.EnableReleaseKeys");
@@ -12997,8 +13222,8 @@ void initialize_menus()
 
     view_listener_t::addMenu(new LLToolsEnableToolNotPie(), "Tools.EnableToolNotPie");
     view_listener_t::addMenu(new LLToolsEnableSelectNextPart(), "Tools.EnableSelectNextPart");
-    enable.add("Tools.EnableLink", boost::bind(&LLSelectMgr::enableLinkObjects, LLSelectMgr::getInstance()));
-    enable.add("Tools.EnableUnlink", boost::bind(&LLSelectMgr::enableUnlinkObjects, LLSelectMgr::getInstance()));
+    enable.add("Tools.EnableLink", boost::bind(&enable_link_objects));
+    enable.add("Tools.EnableUnlink", boost::bind(&enable_unlink_objects));
     view_listener_t::addMenu(new LLToolsEnableBuyOrTake(), "Tools.EnableBuyOrTake");
     enable.add("Tools.EnableTakeCopy", boost::bind(&enable_object_take_copy));
     enable.add("Tools.EnableCopySeparate", boost::bind(&enable_take_copy_objects));
@@ -13343,6 +13568,7 @@ void initialize_menus()
     enable.add("Avatar.EnableFreezeEject", boost::bind(&enable_freeze_eject, _2));
 
     // Object pie menu
+    view_listener_t::addMenu(new LLInRealmToggleCreatorMode(), "InRealm.ToggleCreatorMode");
     view_listener_t::addMenu(new LLObjectBuild(), "Object.Build");
     commit.add("Object.Touch", boost::bind(&handle_object_touch));
     commit.add("Object.ShowOriginal", boost::bind(&handle_object_show_original));

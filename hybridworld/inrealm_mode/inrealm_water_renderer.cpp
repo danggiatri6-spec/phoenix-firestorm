@@ -848,6 +848,15 @@ bool ensureOceanProgram() {
     st.prog_assemble = linkProgram(kQuadVertexShader, kFftAssembleFragShader, "FftAssemble");
 
     if (!st.program || !st.prog_init || !st.prog_evolve || !st.prog_fft || !st.prog_assemble) {
+        // Initialization is all-or-nothing: do not retain the programs that happened
+        // to compile successfully when one of the FFT stages failed.
+        const GLuint partial_programs[] = {
+            st.program, st.prog_init, st.prog_evolve, st.prog_fft, st.prog_assemble
+        };
+        for (GLuint program : partial_programs) {
+            if (program) glDeleteProgram(program);
+        }
+        st.program = st.prog_init = st.prog_evolve = st.prog_fft = st.prog_assemble = 0;
         return false;
     }
 
@@ -912,11 +921,12 @@ bool ensureOceanProgram() {
     st.asm_uFoamRecovery = glGetUniformLocation(st.prog_assemble, "uFoamRecovery");
 
     // Save current GL bindings before creating textures/FBOs/VAOs
-    GLint prev_vao = 0, prev_array_buf = 0, prev_elem_buf = 0, prev_fbo = 0, prev_tex = 0;
+    GLint prev_vao = 0, prev_array_buf = 0, prev_elem_buf = 0, prev_draw_fbo = 0, prev_read_fbo = 0, prev_tex = 0;
     glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
     glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_array_buf);
     glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prev_elem_buf);
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prev_draw_fbo);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prev_read_fbo);
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
 
     // Create 4-cascade FFT textures (256 x 1024 atlas + 256 x 256 mipmapped outputs)
@@ -954,7 +964,8 @@ bool ensureOceanProgram() {
         }
     }
     glClearColor(prev_clear[0], prev_clear[1], prev_clear[2], prev_clear[3]);
-    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prev_fbo));
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(prev_draw_fbo));
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(prev_read_fbo));
     glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex));
 
     // Pre-build 192x192 cubic-warped ocean grid [-1, 1]^2 for crisp FFT swells & shore detail
@@ -1027,11 +1038,12 @@ void updateFftOcean(double elapsed_seconds, float speed_scale) {
     const float sim_time = static_cast<float>(std::fmod(elapsed_seconds * std::clamp(speed_scale, 0.1f, 3.0f), static_cast<double>(kFftLoopSeconds)));
 
     // Save SL GL state completely before running offscreen FBO passes
-    GLint prev_fbo = 0, prev_prog = 0, prev_vao = 0, prev_active = 0;
+    GLint prev_draw_fbo = 0, prev_read_fbo = 0, prev_prog = 0, prev_vao = 0, prev_active = 0;
     GLint prev_vp[4] = {0, 0, 0, 0};
     GLint prev_tex[3] = {0, 0, 0};
     GLboolean prev_mask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prev_draw_fbo);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prev_read_fbo);
     glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
     glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
     glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active);
@@ -1172,7 +1184,8 @@ void updateFftOcean(double elapsed_seconds, float speed_scale) {
     if (was_scissor) glEnable(GL_SCISSOR_TEST);
     glColorMask(prev_mask[0], prev_mask[1], prev_mask[2], prev_mask[3]);
     glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
-    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prev_fbo));
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(prev_draw_fbo));
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(prev_read_fbo));
     for (int i = 0; i < 3; ++i) {
         glActiveTexture(GL_TEXTURE0 + i);
         glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex[i]));
@@ -1201,17 +1214,35 @@ void renderOpaqueSeabed(const WaterLayerSpec& water, float ocean_half_x, float o
     LLGLState blend_state(GL_BLEND, GL_FALSE);
     LLGLState cull_state(GL_CULL_FACE, GL_FALSE);
     LLGLDepthTest depth_test(GL_TRUE, GL_TRUE, GL_LEQUAL);
+    GLboolean prev_color_mask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
+    glGetBooleanv(GL_COLOR_WRITEMASK, prev_color_mask);
     gGL.setColorMask(true, false);
 
+    const LLRender::eMatrixMode prev_matrix_mode = gGL.getMatrixMode();
     gGL.matrixMode(LLRender::MM_MODELVIEW);
     gGL.pushMatrix();
     gGL.loadMatrix(gGLModelView);
 
+    LLTexUnit* tex_unit_0 = gGL.getTexUnit(0);
+    const U32 prev_active_tex_unit = gGL.getCurrentTexUnitIndex();
+    const LLTexUnit::eTextureType prev_tex_type = tex_unit_0->getCurrType();
+    const U32 prev_tex_id = tex_unit_0->getCurrTexture();
+    bool prev_tex_has_mips = false;
+    if (prev_tex_type == LLTexUnit::TT_TEXTURE && prev_tex_id != 0) {
+        tex_unit_0->activate();
+        GLint prev_min_filter = GL_LINEAR;
+        glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &prev_min_filter);
+        prev_tex_has_mips = prev_min_filter == GL_NEAREST_MIPMAP_NEAREST ||
+                            prev_min_filter == GL_LINEAR_MIPMAP_NEAREST ||
+                            prev_min_filter == GL_NEAREST_MIPMAP_LINEAR ||
+                            prev_min_filter == GL_LINEAR_MIPMAP_LINEAR;
+    }
+
     gUIProgram.bind();
     if (LLViewerFetchedTexture::sWhiteImagep.notNull()) {
-        gGL.getTexUnit(0)->bind(LLViewerFetchedTexture::sWhiteImagep, true);
+        tex_unit_0->bind(LLViewerFetchedTexture::sWhiteImagep, true);
     } else {
-        gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
+        tex_unit_0->unbind(LLTexUnit::TT_TEXTURE);
     }
 
     gGL.begin(LLRender::TRIANGLES);
@@ -1258,11 +1289,56 @@ void renderOpaqueSeabed(const WaterLayerSpec& water, float ocean_half_x, float o
 
     gGL.flush();
     gUIProgram.unbind();
+    if (prev_tex_type == LLTexUnit::TT_NONE) {
+        tex_unit_0->unbind(LLTexUnit::TT_TEXTURE);
+    } else {
+        tex_unit_0->bindManual(prev_tex_type, prev_tex_id, prev_tex_has_mips);
+    }
+    gGL.getTexUnit(prev_active_tex_unit)->activate();
     gGL.popMatrix();
-    gGL.setColorMask(true, true);
+    gGL.matrixMode(prev_matrix_mode);
+    gGL.setColorMask(prev_color_mask[0], prev_color_mask[1], prev_color_mask[2], prev_color_mask[3]);
 }
 
 } // namespace
+
+void releaseInRealmWaterGpuResources() {
+    OceanGlState& st = oceanGl();
+    const GLuint programs[] = { st.program, st.prog_init, st.prog_evolve, st.prog_fft, st.prog_assemble };
+    for (GLuint program : programs) {
+        if (program) glDeleteProgram(program);
+    }
+
+    const GLuint framebuffers[] = { st.fbo_h0, st.fbo_fft, st.fbo_out };
+    glDeleteFramebuffers(3, framebuffers);
+    const GLuint vaos[] = { st.vao, st.fft_vao };
+    glDeleteVertexArrays(2, vaos);
+    const GLuint buffers[] = { st.vbo, st.ebo };
+    glDeleteBuffers(2, buffers);
+
+    std::vector<GLuint> textures;
+    auto add_texture = [&textures](GLuint texture) {
+        if (texture) textures.push_back(texture);
+    };
+    add_texture(st.h0_tex);
+    for (int i = 0; i < 2; ++i) {
+        add_texture(st.ping_tex[i]);
+        add_texture(st.pong_tex[i]);
+    }
+    for (int cascade = 0; cascade < kFftCascades; ++cascade) {
+        for (int ping = 0; ping < 2; ++ping) {
+            add_texture(st.disp_tex[cascade][ping]);
+            add_texture(st.slope_tex[cascade][ping]);
+        }
+    }
+    if (!textures.empty()) {
+        glDeleteTextures(static_cast<GLsizei>(textures.size()), textures.data());
+    }
+
+    // Reset all names, uniform locations and simulation clocks so a later GL
+    // initialization cannot mistake deleted objects for live resources.
+    st = OceanGlState{};
+}
 
 void InRealmWaterRenderer::upsertWaterLayer(const WaterLayerSpec& spec) {
     for (auto& existing : layers_) {
@@ -1324,9 +1400,17 @@ void InRealmWaterRenderer::renderWaterLayers(double elapsed_seconds, const std::
     OceanGlState& st = oceanGl();
     LLGLState blend_state(GL_BLEND, GL_TRUE);
     LLGLState cull_state(GL_CULL_FACE, GL_FALSE);
+    GLint prev_blend_src_rgb = GL_ONE, prev_blend_dst_rgb = GL_ZERO;
+    GLint prev_blend_src_alpha = GL_ONE, prev_blend_dst_alpha = GL_ZERO;
+    glGetIntegerv(GL_BLEND_SRC_RGB, &prev_blend_src_rgb);
+    glGetIntegerv(GL_BLEND_DST_RGB, &prev_blend_dst_rgb);
+    glGetIntegerv(GL_BLEND_SRC_ALPHA, &prev_blend_src_alpha);
+    glGetIntegerv(GL_BLEND_DST_ALPHA, &prev_blend_dst_alpha);
     gGL.setSceneBlendType(LLRender::BT_ALPHA);
     LLGLDepthTest depth_test(GL_TRUE, GL_FALSE, GL_LEQUAL);
     // Keep alpha/glow buffer untouched in SL HDR pipeline!
+    GLboolean prev_color_mask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
+    glGetBooleanv(GL_COLOR_WRITEMASK, prev_color_mask);
     gGL.setColorMask(true, false);
 
     gGL.flush();
@@ -1410,8 +1494,30 @@ void InRealmWaterRenderer::renderWaterLayers(double elapsed_seconds, const std::
     glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prev_array_buf));
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLuint>(prev_elem_buf));
     glUseProgram(static_cast<GLuint>(prev_prog));
-    gGL.setColorMask(true, true);
-    gGL.setSceneBlendType(LLRender::BT_ALPHA);
+    gGL.setColorMask(prev_color_mask[0], prev_color_mask[1], prev_color_mask[2], prev_color_mask[3]);
+    auto toBlendFactor = [](GLint factor) -> LLRender::eBlendFactor {
+        switch (factor) {
+            case GL_ZERO: return LLRender::BF_ZERO;
+            case GL_ONE: return LLRender::BF_ONE;
+            case GL_DST_COLOR: return LLRender::BF_DEST_COLOR;
+            case GL_SRC_COLOR: return LLRender::BF_SOURCE_COLOR;
+            case GL_ONE_MINUS_DST_COLOR: return LLRender::BF_ONE_MINUS_DEST_COLOR;
+            case GL_ONE_MINUS_SRC_COLOR: return LLRender::BF_ONE_MINUS_SOURCE_COLOR;
+            case GL_DST_ALPHA: return LLRender::BF_DEST_ALPHA;
+            case GL_SRC_ALPHA: return LLRender::BF_SOURCE_ALPHA;
+            case GL_ONE_MINUS_DST_ALPHA: return LLRender::BF_ONE_MINUS_DEST_ALPHA;
+            case GL_ONE_MINUS_SRC_ALPHA: return LLRender::BF_ONE_MINUS_SOURCE_ALPHA;
+            default: return LLRender::BF_UNDEF;
+        }
+    };
+    const auto src_rgb = toBlendFactor(prev_blend_src_rgb);
+    const auto dst_rgb = toBlendFactor(prev_blend_dst_rgb);
+    const auto src_alpha = toBlendFactor(prev_blend_src_alpha);
+    const auto dst_alpha = toBlendFactor(prev_blend_dst_alpha);
+    if (src_rgb != LLRender::BF_UNDEF && dst_rgb != LLRender::BF_UNDEF &&
+        src_alpha != LLRender::BF_UNDEF && dst_alpha != LLRender::BF_UNDEF) {
+        gGL.blendFunc(src_rgb, dst_rgb, src_alpha, dst_alpha);
+    }
 }
 
 } // namespace hybridworld::inrealm

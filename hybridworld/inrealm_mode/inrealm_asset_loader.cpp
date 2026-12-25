@@ -1,30 +1,41 @@
 #include "llviewerprecompiledheaders.h"
 #include "inrealm_asset_loader.h"
+#include "inrealm_asset_limits_policy.h"
 
 #include "llcorehttputil.h"
 #include "llimagepng.h"
 #include <boost/json.hpp>
 #include <openssl/evp.h>
+#include <cctype>
+#include <climits>
+#include <cstdio>
 #include <algorithm>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 
 namespace hybridworld::inrealm {
 
 namespace {
 
-std::string computeSha256(const std::vector<uint8_t>& buf)
+bool computeSha256(const std::vector<uint8_t>& buf, std::string& out_hex)
 {
+    out_hex.clear();
     unsigned char digest[EVP_MAX_MD_SIZE];
     unsigned int len = 0;
     EVP_MD_CTX* ctx = EVP_MD_CTX_new();
-    EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr);
-    if (!buf.empty())
+    if (!ctx) return false;
+    bool ok = (EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) == 1);
+    if (ok && !buf.empty())
     {
-        EVP_DigestUpdate(ctx, buf.data(), buf.size());
+        ok = (EVP_DigestUpdate(ctx, buf.data(), buf.size()) == 1);
     }
-    EVP_DigestFinal_ex(ctx, digest, &len);
+    if (ok)
+    {
+        ok = (EVP_DigestFinal_ex(ctx, digest, &len) == 1) && (len == 32);
+    }
     EVP_MD_CTX_free(ctx);
+    if (!ok) return false;
 
     std::ostringstream oss;
     oss << std::hex << std::setfill('0');
@@ -32,7 +43,8 @@ std::string computeSha256(const std::vector<uint8_t>& buf)
     {
         oss << std::setw(2) << static_cast<int>(digest[i]);
     }
-    return oss.str();
+    out_hex = oss.str();
+    return true;
 }
 
 } // namespace
@@ -40,9 +52,10 @@ std::string computeSha256(const std::vector<uint8_t>& buf)
 bool InRealmAssetLoader::downloadAndVerifyGrant(
     const SignedAssetGrant& grant,
     std::vector<uint8_t>& out_bytes,
-    std::string& out_error)
+    std::string& out_error,
+    std::size_t max_bytes)
 {
-    if (grant.url.empty() || grant.sha256.size() != 64)
+    if (grant.url.empty() || !policy::isValidSha256Hex(grant.sha256))
     {
         out_error = "Invalid asset grant URL or SHA-256 metadata for " + grant.path;
         return false;
@@ -50,6 +63,9 @@ bool InRealmAssetLoader::downloadAndVerifyGrant(
 
     LLCore::HttpOptions::ptr_t options = std::make_shared<LLCore::HttpOptions>();
     options->setFollowRedirects(false);
+    options->setWantHeaders(true);
+    options->setTimeout(60);
+    options->setTransferTimeout(120);
 
     LLCore::HttpHeaders::ptr_t headers = std::make_shared<LLCore::HttpHeaders>();
     headers->append("Cache-Control", "no-store");
@@ -67,14 +83,51 @@ bool InRealmAssetLoader::downloadAndVerifyGrant(
         return false;
     }
 
-    const LLSD::Binary& bin = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS_RAW].asBinary();
-    out_bytes.assign(bin.begin(), bin.end());
+    // Reject advertised Content-Length > cap as well as actual buffered body size.
+    const LLSD http_headers = http_results[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS_HEADERS];
+    if (http_headers.isMap() && http_headers.has("content-length"))
+    {
+        const std::string cl = http_headers["content-length"].asString();
+        if (!cl.empty())
+        {
+            long long advertised = -1;
+            if (std::sscanf(cl.c_str(), "%lld", &advertised) == 1 && advertised >= 0
+                && static_cast<unsigned long long>(advertised) > static_cast<unsigned long long>(max_bytes))
+            {
+                out_error = "Remote asset Content-Length exceeds download byte cap for " + grant.path;
+                return false;
+            }
+        }
+    }
 
-    const std::string actual_sha256 = computeSha256(out_bytes);
-    if (actual_sha256 != grant.sha256)
+    const LLSD http_raw = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS_RAW];
+    if (!http_raw.isBinary())
+    {
+        out_error = "HTTP response body is not binary for " + grant.path;
+        return false;
+    }
+    const LLSD::Binary& bin = http_raw.asBinary();
+    if (!policy::validateDownloadSize(bin.size(), max_bytes, out_error))
+    {
+        out_error += " for " + grant.path;
+        return false;
+    }
+
+    out_bytes.assign(bin.begin(), bin.end());
+    std::string actual_sha256;
+    if (!computeSha256(out_bytes, actual_sha256))
     {
         out_bytes.clear();
-        out_error = "SHA-256 mismatch for " + grant.path + ": expected " + grant.sha256 + ", got " + actual_sha256;
+        out_error = "SHA-256 digest computation failed (OpenSSL EVP) for " + grant.path;
+        return false;
+    }
+
+    std::string expected_sha256 = grant.sha256;
+    for (char& ch : expected_sha256) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (actual_sha256 != expected_sha256)
+    {
+        out_bytes.clear();
+        out_error = "SHA-256 mismatch for " + grant.path + ": expected " + expected_sha256 + ", got " + actual_sha256;
         return false;
     }
     return true;
@@ -87,6 +140,18 @@ bool InRealmAssetLoader::decodeHeightmapPng(
     std::vector<float>& out_normalized_heights,
     std::string& out_error)
 {
+    // Validate file size and IHDR dimensions BEFORE decoding (decompression bomb guard).
+    uint32_t ihdr_w = 0, ihdr_h = 0;
+    if (!policy::validateHeightmapPngHeader(png_bytes, ihdr_w, ihdr_h, out_error))
+    {
+        return false;
+    }
+    if (png_bytes.size() > static_cast<size_t>(INT_MAX))
+    {
+        out_error = "PNG size exceeds S32 buffer limit";
+        return false;
+    }
+
     LLPointer<LLImagePNG> png = new LLImagePNG();
     const S32 png_size = static_cast<S32>(png_bytes.size());
     U8* png_buf = png->allocateData(png_size);
@@ -113,14 +178,15 @@ bool InRealmAssetLoader::decodeHeightmapPng(
     out_height = raw->getHeight();
     const int components = raw->getComponents();
     const U8* src = raw->getData();
-    if (out_width < 2 || out_height < 2 || !src)
+    if (out_width != ihdr_w || out_height != ihdr_h || components < 1 || components > 4 || !src)
     {
-        out_error = "Heightmap dimensions must be at least 2x2";
+        out_error = "Decoded heightmap dimensions/channels mismatch or invalid data";
+        out_normalized_heights.clear();
         return false;
     }
 
     out_normalized_heights.resize(static_cast<size_t>(out_width) * out_height);
-    for (uint32_t i = 0; i < out_width * out_height; ++i)
+    for (size_t i = 0; i < static_cast<size_t>(out_width) * out_height; ++i)
     {
         out_normalized_heights[i] = static_cast<float>(src[i * components]) / 255.0f;
     }
@@ -134,6 +200,16 @@ bool InRealmAssetLoader::decodeSplatmapPng(
     std::vector<std::array<float, 3>>& out_weights,
     std::string& out_error)
 {
+    if (!policy::validateSplatmapPngHeader(png_bytes, expected_width, expected_height, out_error))
+    {
+        return false;
+    }
+    if (png_bytes.size() > static_cast<size_t>(INT_MAX))
+    {
+        out_error = "Splatmap PNG size exceeds S32 buffer limit";
+        return false;
+    }
+
     LLPointer<LLImagePNG> png = new LLImagePNG();
     const S32 png_size = static_cast<S32>(png_bytes.size());
     U8* png_buf = png->allocateData(png_size);
@@ -156,14 +232,15 @@ bool InRealmAssetLoader::decodeSplatmapPng(
         return false;
     }
 
-    if (raw->getWidth() != expected_width || raw->getHeight() != expected_height || raw->getComponents() < 3)
+    const int comps = raw->getComponents();
+    const U8* src = raw->getData();
+    if (raw->getWidth() != expected_width || raw->getHeight() != expected_height
+        || comps < 3 || comps > 4 || !src)
     {
         out_error = "Splatmap must have RGB/RGBA channels matching heightmap dimensions";
         return false;
     }
 
-    const int comps = raw->getComponents();
-    const U8* src = raw->getData();
     const size_t count = static_cast<size_t>(expected_width) * expected_height;
     out_weights.resize(count);
 
@@ -193,6 +270,7 @@ bool InRealmAssetLoader::parseWaterJson(
     WaterLayerSpec& out_water,
     std::string& out_error)
 {
+    if (!policy::validateWaterJsonSize(json_bytes.size(), out_error)) return false;
     try
     {
         std::string text(reinterpret_cast<const char*>(json_bytes.data()), json_bytes.size());
@@ -206,45 +284,76 @@ bool InRealmAssetLoader::parseWaterJson(
         auto read_float = [](const boost::json::object& o, const char* key, float def) -> float {
             const auto* v = o.if_contains(key);
             if (!v) return def;
-            if (v->is_double()) return static_cast<float>(v->as_double());
-            if (v->is_int64()) return static_cast<float>(v->as_int64());
-            if (v->is_uint64()) return static_cast<float>(v->as_uint64());
-            return def;
+            double d = def;
+            if (v->is_double()) d = v->as_double();
+            else if (v->is_int64()) d = static_cast<double>(v->as_int64());
+            else if (v->is_uint64()) d = static_cast<double>(v->as_uint64());
+            else return def;
+            // Reject +/-inf or NaN or values beyond float range (e.g. 1e300).
+            if (!(d == d) || d < -1e30 || d > 1e30) return std::numeric_limits<float>::quiet_NaN();
+            return static_cast<float>(d);
         };
         auto to_float = [](const boost::json::value& v) -> float {
-            if (v.is_double()) return static_cast<float>(v.as_double());
-            if (v.is_int64()) return static_cast<float>(v.as_int64());
-            if (v.is_uint64()) return static_cast<float>(v.as_uint64());
-            return 0.0f;
+            double d = 0.0;
+            if (v.is_double()) d = v.as_double();
+            else if (v.is_int64()) d = static_cast<double>(v.as_int64());
+            else if (v.is_uint64()) d = static_cast<double>(v.as_uint64());
+            else return std::numeric_limits<float>::quiet_NaN();
+            if (!(d == d) || d < -1e30 || d > 1e30) return std::numeric_limits<float>::quiet_NaN();
+            return static_cast<float>(d);
         };
 
-        out_water.scene_id = scene_id;
-        out_water.anchor_position = anchor_pos;
-        out_water.local_water_level_offset = read_float(doc, "localWaterLevelMeters", 0.0f);
-        out_water.size_meters = default_size;
+        // Parse into local temp first; only commit on complete validation.
+        WaterLayerSpec tmp;
+        tmp.scene_id = scene_id;
+        tmp.anchor_position = anchor_pos;
+        tmp.local_water_level_offset = read_float(doc, "localWaterLevelMeters", 0.0f);
+        tmp.size_meters = default_size;
 
         if (const auto* sz = doc.if_contains("sizeMeters"); sz && sz->is_array() && sz->as_array().size() == 2)
         {
             const auto& arr = sz->as_array();
-            out_water.size_meters = {to_float(arr[0]), to_float(arr[1])};
+            tmp.size_meters = {to_float(arr[0]), to_float(arr[1])};
         }
         if (const auto* sc = doc.if_contains("shallowColor"); sc && sc->is_array() && sc->as_array().size() == 4)
         {
             const auto& arr = sc->as_array();
-            for (int i = 0; i < 4; ++i) out_water.shallow_color[i] = to_float(arr[i]);
+            for (int i = 0; i < 4; ++i) tmp.shallow_color[i] = to_float(arr[i]);
         }
         if (const auto* dc = doc.if_contains("deepColor"); dc && dc->is_array() && dc->as_array().size() == 4)
         {
             const auto& arr = dc->as_array();
-            for (int i = 0; i < 4; ++i) out_water.deep_color[i] = to_float(arr[i]);
+            for (int i = 0; i < 4; ++i) tmp.deep_color[i] = to_float(arr[i]);
         }
-        out_water.wave_amplitude = read_float(doc, "waveAmplitude", 0.12f);
-        out_water.wave_frequency = read_float(doc, "waveFrequency", 1.4f);
+        tmp.wave_amplitude = read_float(doc, "waveAmplitude", 0.12f);
+        tmp.wave_frequency = read_float(doc, "waveFrequency", 1.4f);
         if (const auto* fd = doc.if_contains("flowDirection"); fd && fd->is_array() && fd->as_array().size() == 2)
         {
             const auto& arr = fd->as_array();
-            out_water.flow_direction = {to_float(arr[0]), to_float(arr[1])};
+            tmp.flow_direction = {to_float(arr[0]), to_float(arr[1])};
         }
+
+        if (!policy::isFiniteInRange(tmp.local_water_level_offset, -2000.0f, 2000.0f)
+            || !policy::isFiniteInRange(tmp.size_meters[0], 1.0f, 200000.0f)
+            || !policy::isFiniteInRange(tmp.size_meters[1], 1.0f, 200000.0f)
+            || !policy::isFiniteInRange(tmp.wave_amplitude, 0.0f, 50.0f)
+            || !policy::isFiniteInRange(tmp.wave_frequency, 0.0f, 100.0f)
+            || !policy::isFiniteInRange(tmp.flow_direction[0], -10.0f, 10.0f)
+            || !policy::isFiniteInRange(tmp.flow_direction[1], -10.0f, 10.0f))
+        {
+            out_error = "water.json contains out-of-range or non-finite numeric parameter";
+            return false;
+        }
+        for (int i = 0; i < 4; ++i)
+        {
+            if (!policy::isFiniteInRange(tmp.shallow_color[i], 0.0f, 1.0f)
+                || !policy::isFiniteInRange(tmp.deep_color[i], 0.0f, 1.0f))
+            {
+                out_error = "water.json color components must be finite in [0,1]";
+                return false;
+            }
+        }
+        out_water = tmp;
         return true;
     }
     catch (const std::exception& ex)

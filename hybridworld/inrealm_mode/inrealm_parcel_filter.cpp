@@ -11,10 +11,11 @@ bool InRealmParcelFilter::isInsideActiveParcel(int32_t local_id, const std::stri
         return config_.active_parcel_uuid == parcel_uuid;
     }
     if (config_.active_parcel_local_id >= 0) {
-        return config_.active_parcel_local_id == local_id;
+        return local_id >= 0 && config_.active_parcel_local_id == local_id;
     }
-    // Fail-open only if the active parcel identity itself has not been resolved yet
-    return true;
+    // Fail-closed while active parcel identity is unresolved (teleport / region switch).
+    // Callers still unconditionally keep Standard SL mode, self avatar, self HUD and self attachments visible.
+    return false;
 }
 
 bool InRealmParcelFilter::shouldRenderSlObject(

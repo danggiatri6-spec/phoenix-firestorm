@@ -19,7 +19,8 @@ public:
     static bool downloadAndVerifyGrant(
         const SignedAssetGrant& grant,
         std::vector<uint8_t>& out_bytes,
-        std::string& out_error
+        std::string& out_error,
+        std::size_t max_bytes = 64u * 1024u * 1024u
     );
 
     static bool decodeHeightmapPng(
