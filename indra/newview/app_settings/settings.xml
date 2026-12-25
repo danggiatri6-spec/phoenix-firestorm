@@ -28063,10 +28063,10 @@ Change of this parameter will affect the layout of buttons in notification toast
       <key>Value</key>
       <string></string>
     </map>
-        <key>InRealmViewerSecret</key>
+        <key>InRealmViewerSessionToken</key>
     <map>
       <key>Comment</key>
-      <string>Development-only InRealm SL identity HMAC secret. Never distribute a shared production secret in a public Viewer.</string>
+      <string>Short-lived server-issued InRealm Viewer session token bound to the currently logged-in SL avatar. Never use a shared or long-lived secret.</string>
       <key>Persist</key>
       <integer>0</integer>
       <key>Type</key>
