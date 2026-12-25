@@ -28,6 +28,7 @@
 #include <deque>
 #include <mutex>
 #include <sstream>
+#include <stdexcept>
 #include <unordered_map>
 #include <ctime>
 #include <iomanip>
