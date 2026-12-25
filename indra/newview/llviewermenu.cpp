@@ -11277,10 +11277,21 @@ bool checkIsGrid(const LLSD& userdata)
 
 bool isGridFeatureEnabled(const LLSD& userdata)
 {
+    const std::string feature = userdata.asString();
+
+    // Keep the Second Life Welcome Pack menu available even if simulator
+    // feature discovery has not initialized yet. Its official URL is a
+    // Viewer setting and SL grids use that fallback when no picker URL is
+    // supplied by login/region extras.
+    if (feature == "avatar_picker" &&
+        LLGridManager::getInstance()->isInSecondLife() &&
+        !gSavedSettings.getString("AvatarWelcomePack").empty())
+    {
+        return true;
+    }
+
     if (LFSimFeatureHandler::instanceExists())
     {
-        const std::string feature = userdata.asString();
-
         if (feature == "avatar_picker")
         {
             return LFSimFeatureHandler::instance().hasAvatarPicker();
