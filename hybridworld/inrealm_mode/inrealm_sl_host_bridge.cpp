@@ -551,6 +551,11 @@ std::vector<std::pair<std::string, std::string>> InRealmSlHostBridge::buildSlIde
 
 void InRealmSlHostBridge::fetchInventoryAsync()
 {
+    if (!viewer_session_valid_ || viewer_session_token_.empty())
+    {
+        LL_DEBUGS("InRealm") << "Skipping inventory fetch until the Viewer session is validated" << LL_ENDL;
+        return;
+    }
     const uint64_t request_generation = ++inventory_request_generation_;
     if (cloud_api_base_.empty() || self_avatar_id_.isNull() || sl_username_.empty())
     {
@@ -664,6 +669,11 @@ void InRealmSlHostBridge::fetchInventoryAsync()
 
 void InRealmSlHostBridge::fetchParcelInstancesAsync(const std::string& parcel_uuid)
 {
+    if (!viewer_session_valid_ || viewer_session_token_.empty())
+    {
+        LL_DEBUGS("InRealm") << "Skipping parcel instance fetch until the Viewer session is validated" << LL_ENDL;
+        return;
+    }
     if (cloud_api_base_.empty() || self_avatar_id_.isNull() || sl_username_.empty() || parcel_uuid.empty())
     {
         return;
