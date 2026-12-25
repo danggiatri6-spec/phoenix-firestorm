@@ -2818,12 +2818,16 @@ void InRealmSlHostBridge::toggleModeManually()
     const std::string live_token = gSavedSettings.getString("InRealmGatewayToken");
     const std::string live_viewer_session = gSavedSettings.getString("InRealmViewerSessionToken");
     const bool session_changed = live_viewer_session != viewer_session_token_;
+    const bool session_context_changed = session_changed || live_api != cloud_api_base_;
     const bool config_changed = (live_api != cloud_api_base_) || (live_token != gateway_token_) || session_changed;
     cloud_api_base_ = live_api;
     gateway_token_ = live_token;
     if (session_changed)
     {
         viewer_session_token_ = live_viewer_session;
+    }
+    if (session_context_changed)
+    {
         validateViewerSessionAsync();
     }
 
