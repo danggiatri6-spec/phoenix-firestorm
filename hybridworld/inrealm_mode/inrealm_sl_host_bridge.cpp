@@ -463,6 +463,10 @@ int32_t getAgentParcelLocalIdAtGlobal(const LLVector3d& pos_global)
 void InRealmSlHostBridge::validateViewerSessionAsync()
 {
     const uint64_t request_generation = ++viewer_session_request_generation_;
+    // Invalidate cloud reads issued under the previous session before accepting
+    // another token or account context.
+    ++inventory_request_generation_;
+    ++parcel_instances_request_generation_;
     viewer_session_valid_ = false;
     if (!initialized_ || cloud_api_base_.empty() || viewer_session_token_.empty() ||
         self_avatar_id_.isNull() || sl_username_.empty())
